@@ -2,6 +2,15 @@
 
 All notable changes to **BootLite** are documented in this file.
 
+## [v0.6.8] - Production Reliability, Multi-Stream XZ, Mac/Windows/Linux Fixes & Full Test Suite
+### Fixed
+- **macOS Raw Device Cache Flush (`ENOTTY` / `os error 25`):** Gracefully handle raw character devices (`/dev/rdiskN`) that return `ENOTTY` / `EINVAL` / `ENOTSUP` on `fsync()` / `F_NOCACHE` while keeping hardware error propagation intact.
+- **Multi-Stream `.xz` Decompression:** Properly continue across concatenated `.xz` streams and zero-padding when `lzma-rs` signals end-of-stream with trailing data.
+- **Expected SHA-256 Verification:** Verify compressed images (`.xz`, `.gz`, `.bz2`, `.zst`) against either the source file digest or decompressed stream digest, and fail fast on Windows ISO SHA-256 mismatches before formatting the USB drive.
+- **ISO Inspection & TCC Safety:** Prevent plain El Torito ISO9660 images from being misclassified as Windows UDF ISOs, surface corrupt compressed headers, and use TCC-safe UID fallback for image metadata on macOS.
+- **Windows / Linux / macOS Platform Fixes:** Omit `-IsActive` on GPT `New-Partition` calls, include `Get-PSDrive` in Windows drive-letter collision checks, honor `GPT` scheme and `1024M` `WINBOOT` on macOS Windows ISO builds, check `mkfs.vfat`/`parted` exit statuses on Linux, and fix Linux block-device prefix matching.
+- **GUI Responsiveness & Accuracy:** Move 2.5s hotplug polling off the UI thread, cache source-on-target checks, gate Windows Studio logs on Windows ISOs, escape macOS `osascript` arguments, and sync AutoPilot UI descriptions.
+
 ## [v0.6.7] - Responsive Multi-OS UI & Windows AutoPilot Hardware Hash Extractor
 ### Added
 - **Windows AutoPilot Hardware Hash Extractor (`\AutoPilot\`):** Automatically provisions `\AutoPilot\Extract-AutoPilotHash.ps1` and `\AutoPilot\Extract-AutoPilotHash.cmd` onto Windows Bootable USB drives. Extracts the laptop's 4K Hardware Hash (`MDM_DevDetail_Ext01`), Serial Number, and Product ID offline and writes Intune-ready CSV files (`AutoPilotHWID_<Serial>_<Host>.csv` and `AutoPilotHWID_Fleet.csv`) directly into the `AutoPilot` folder on the USB drive.
