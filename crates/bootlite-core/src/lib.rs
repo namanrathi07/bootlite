@@ -14,7 +14,7 @@ use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -85,6 +85,12 @@ pub struct FlashProgress<'a> {
     pub speed_mbps: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlashOutcome {
+    pub stream_sha256: String,
+    pub source_file_sha256: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CompressionKind {
     None,
@@ -124,12 +130,20 @@ impl CompressionKind {
 struct CountingReader<R> {
     inner: R,
     bytes_read: Arc<AtomicU64>,
+    raw_hasher: Option<Arc<Mutex<Sha256>>>,
 }
 
 impl<R: Read> Read for CountingReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
-        self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
+        if n > 0 {
+            self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
+            if let Some(hasher) = &self.raw_hasher {
+                if let Ok(mut guard) = hasher.lock() {
+                    guard.update(&buf[..n]);
+                }
+            }
+        }
         Ok(n)
     }
 }
@@ -195,6 +209,16 @@ pub fn is_image_on_drive(image_path: &Path, drive: &UsbDrive) -> bool {
 
 pub fn eject_drive(drive: &UsbDrive) -> Result<()> {
     platform::eject_drive(drive)
+}
+
+pub fn image_file_size(path: &Path) -> Result<u64> {
+    let file = platform::open_user_file(path)
+        .with_context(|| format!("Failed to open image file: {}", path.display()))?;
+    Ok(file.metadata()?.len())
+}
+
+pub fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 pub fn normalize_sha256_input(raw: &str) -> Option<String> {
@@ -307,9 +331,10 @@ fn open_decompressed_stream<R: Read + Send + 'static>(
 
                 if is_lzma_alone {
                     if let Err(e) = lzma_rs::lzma_decompress(&mut buf_reader, &mut writer) {
-                        let msg = e.to_string();
+                        let msg = e.to_string().to_ascii_lowercase();
                         if !msg.contains("decompression pipe closed")
-                            && !msg.contains("BrokenPipe")
+                            && !msg.contains("brokenpipe")
+                            && !msg.contains("broken pipe")
                         {
                             let _ = tx.send(Err(std::io::Error::new(
                                 std::io::ErrorKind::InvalidData,
@@ -344,19 +369,28 @@ fn open_decompressed_stream<R: Read + Send + 'static>(
                                 break;
                             }
                             Ok(true) => {
-                                if let Err(e) =
-                                    lzma_rs::xz_decompress(&mut buf_reader, &mut writer)
-                                {
-                                    let msg = e.to_string();
-                                    if !msg.contains("decompression pipe closed")
-                                        && !msg.contains("BrokenPipe")
+                                match lzma_rs::xz_decompress(&mut buf_reader, &mut writer) {
+                                    Ok(()) => break,
+                                    Err(lzma_rs::error::Error::XzError(ref m))
+                                        if m.contains("Unexpected data after last XZ block") =>
                                     {
-                                        let _ = tx.send(Err(std::io::Error::new(
-                                            std::io::ErrorKind::InvalidData,
-                                            format!("XZ stream decompression failed: {}", e),
-                                        )));
+                                        // lzma-rs 0.3 returns this after validating the stream footer
+                                        // without consuming the next stream or padding; continue loop.
+                                        continue;
                                     }
-                                    break;
+                                    Err(e) => {
+                                        let msg = e.to_string().to_ascii_lowercase();
+                                        if !msg.contains("decompression pipe closed")
+                                            && !msg.contains("brokenpipe")
+                                            && !msg.contains("broken pipe")
+                                        {
+                                            let _ = tx.send(Err(std::io::Error::new(
+                                                std::io::ErrorKind::InvalidData,
+                                                format!("XZ stream decompression failed: {}", e),
+                                            )));
+                                        }
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -388,7 +422,10 @@ pub fn inspect_image(image_path: &Path) -> Result<ImageMetadata> {
 
     let mut stream = open_decompressed_stream(file, kind)?;
     let mut header = vec![0u8; 65536];
-    let n = read_full_chunk(&mut stream, &mut header).unwrap_or(0);
+    let (n, stream_err) = match read_full_chunk(&mut stream, &mut header) {
+        Ok(bytes) => (bytes, None),
+        Err(e) => (0, Some(e.to_string())),
+    };
     drop(stream);
 
     let has_mbr_sig = n >= 512 && header[510] == 0x55 && header[511] == 0xAA;
@@ -423,10 +460,15 @@ pub fn inspect_image(image_path: &Path) -> Result<ImageMetadata> {
 
     let is_windows_udf_iso = kind == CompressionKind::None
         && has_iso_or_udf
-        && (!has_mbr_sig || has_udf_bridge || looks_like_windows_pvd)
+        && (has_udf_bridge || looks_like_windows_pvd)
         && !has_gpt_sig;
 
-    let (scheme, warning) = if is_windows_udf_iso {
+    let (scheme, warning) = if let Some(err_msg) = stream_err {
+        (
+            "Unreadable / Corrupt Compressed Image".to_string(),
+            Some(format!("Failed to decompress image header: {}", err_msg)),
+        )
+    } else if is_windows_udf_iso {
         (
             "Windows 10/11 UDF Installer (Auto-UEFI Builder)".to_string(),
             None,
@@ -633,8 +675,35 @@ pub fn flash_and_verify_with_unattend<F>(
     verify_mode: VerifyMode,
     unattend: Option<&WindowsUnattendConfig>,
     cancel_flag: Option<&AtomicBool>,
-    mut on_progress: F,
+    on_progress: F,
 ) -> Result<String>
+where
+    F: FnMut(FlashProgress),
+{
+    let outcome = flash_and_verify_detailed(
+        image_path,
+        drive,
+        scheme,
+        verify_mode,
+        unattend,
+        None,
+        cancel_flag,
+        on_progress,
+    )?;
+    Ok(outcome.stream_sha256)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn flash_and_verify_detailed<F>(
+    image_path: &Path,
+    drive: &UsbDrive,
+    scheme: PartitionScheme,
+    verify_mode: VerifyMode,
+    unattend: Option<&WindowsUnattendConfig>,
+    expected_sha256: Option<&str>,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<FlashOutcome>
 where
     F: FnMut(FlashProgress),
 {
@@ -645,10 +714,27 @@ where
         );
     }
 
+    let expected_norm = expected_sha256.and_then(normalize_sha256_input);
+
     if let Ok(meta) = inspect_image(image_path) {
         if meta.is_windows_udf_iso {
-            let xml_opt = unattend.filter(|u| u.should_inject_unattend()).map(|u| u.generate_xml());
-            return windows_iso::flash_windows_iso_to_usb(
+            let mut verified_iso_hash = None;
+            if let Some(exp) = &expected_norm {
+                let actual_iso_hash =
+                    compute_image_sha256(image_path, cancel_flag, &mut on_progress)?;
+                if &actual_iso_hash != exp {
+                    anyhow::bail!(
+                        "Expected SHA-256 mismatch! Expected: {}, Source ISO: {}",
+                        exp,
+                        actual_iso_hash
+                    );
+                }
+                verified_iso_hash = Some(actual_iso_hash);
+            }
+            let xml_opt = unattend
+                .filter(|u| u.should_inject_unattend())
+                .map(|u| u.generate_xml());
+            let stream_sha256 = windows_iso::flash_windows_iso_to_usb(
                 image_path,
                 drive,
                 scheme,
@@ -656,7 +742,11 @@ where
                 xml_opt.as_deref(),
                 cancel_flag,
                 on_progress,
-            );
+            )?;
+            return Ok(FlashOutcome {
+                stream_sha256,
+                source_file_sha256: verified_iso_hash,
+            });
         }
     }
 
@@ -685,13 +775,76 @@ where
     wipe_stale_backup_gpt(device, drive.size_bytes);
 
     let compressed_pos = Arc::new(AtomicU64::new(0));
+    let raw_hasher = if is_compressed {
+        Some(Arc::new(Mutex::new(Sha256::new())))
+    } else {
+        None
+    };
     let counting_file = CountingReader {
         inner: img_file,
         bytes_read: Arc::clone(&compressed_pos),
+        raw_hasher: raw_hasher.clone(),
     };
 
     let mut reader = open_decompressed_stream(counting_file, kind)?;
 
+    let stream_sha256 = flash_stream_to_device(
+        &mut reader,
+        device,
+        drive.size_bytes,
+        file_len,
+        is_compressed,
+        &compressed_pos,
+        verify_mode,
+        cancel_flag,
+        platform::prepare_for_verify,
+        &mut on_progress,
+    )?;
+
+    let source_file_sha256 = if let Some(rh) = raw_hasher {
+        // Drop reader first so any background decompression thread finishes reading counting_file
+        drop(reader);
+        rh.lock().ok().map(|h| format!("{:x}", h.clone().finalize()))
+    } else {
+        Some(stream_sha256.clone())
+    };
+
+    if let Some(exp) = &expected_norm {
+        let matches_stream = &stream_sha256 == exp;
+        let matches_source = source_file_sha256.as_deref() == Some(exp.as_str());
+        if !matches_stream && !matches_source {
+            anyhow::bail!(
+                "Expected SHA-256 mismatch! Expected: {}, Flashed: {}",
+                exp,
+                stream_sha256
+            );
+        }
+    }
+
+    Ok(FlashOutcome {
+        stream_sha256,
+        source_file_sha256,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn flash_stream_to_device<R, F, FlushFn>(
+    reader: &mut R,
+    device: &mut File,
+    drive_size_bytes: u64,
+    file_len: u64,
+    is_compressed: bool,
+    compressed_pos: &AtomicU64,
+    verify_mode: VerifyMode,
+    cancel_flag: Option<&AtomicBool>,
+    mut flush_fn: FlushFn,
+    on_progress: &mut F,
+) -> Result<String>
+where
+    R: Read + ?Sized,
+    F: FnMut(FlashProgress),
+    FlushFn: FnMut(&mut File) -> Result<()>,
+{
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut full_source_hasher = Sha256::new();
     let mut tail_source_hasher = Sha256::new();
@@ -712,16 +865,16 @@ where
             }
         }
 
-        let n = read_full_chunk(&mut reader, &mut buf)
+        let n = read_full_chunk(reader, &mut buf)
             .context("Failed while reading source image stream")?;
         if n == 0 {
             break;
         }
 
-        if total_written + (n as u64) > drive.size_bytes {
+        if total_written + (n as u64) > drive_size_bytes {
             anyhow::bail!(
                 "Decompressed image stream exceeds target USB drive capacity ({} bytes)",
-                drive.size_bytes
+                drive_size_bytes
             );
         }
 
@@ -780,6 +933,10 @@ where
         });
     }
 
+    if total_written == 0 {
+        anyhow::bail!("Source image stream produced 0 bytes — aborting flash");
+    }
+
     on_progress(FlashProgress {
         phase: "Flushing hardware controller cache...",
         bytes_processed: total_written,
@@ -787,7 +944,7 @@ where
         speed_mbps: 0.0,
     });
 
-    platform::prepare_for_verify(device)?;
+    flush_fn(device)?;
 
     let expected_full_hash = format!("{:x}", full_source_hasher.finalize());
 
@@ -891,7 +1048,7 @@ where
             .context("Failed to seek to sector 0 for boot record commit")?;
         write_chunk_with_retry(device, 0, &first_chunk, cancel_flag)?;
 
-        platform::prepare_for_verify(device)?;
+        flush_fn(device)?;
 
         device
             .seek(SeekFrom::Start(0))
@@ -908,20 +1065,31 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::fs::OpenOptions;
+
+    fn temp_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("bootlite_test_{}_{}", std::process::id(), name))
+    }
 
     #[test]
-    fn test_normalize_sha256_input() {
+    fn test_normalize_sha256_input_and_validation() {
         let raw = "SHA256: E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855  ubuntu.iso";
+        let norm = normalize_sha256_input(raw).unwrap();
         assert_eq!(
-            normalize_sha256_input(raw),
-            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string())
+            norm,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
+        assert!(is_valid_sha256_hex(&norm));
+        assert!(!is_valid_sha256_hex("not_hex"));
+        assert!(!is_valid_sha256_hex("abcd"));
         assert_eq!(normalize_sha256_input("   "), None);
     }
 
     #[test]
     fn test_inspect_windows_udf_header() {
-        let tmp = std::env::temp_dir().join("bootlite_unit_test_win11.iso");
+        let tmp = temp_path("win11.iso");
         let mut data = vec![0u8; 65536];
         data[0x8001..0x8006].copy_from_slice(b"CD001");
         data[0x8801..0x8806].copy_from_slice(b"NSR03");
@@ -930,5 +1098,298 @@ mod tests {
         let meta = inspect_image(&tmp).unwrap();
         let _ = std::fs::remove_file(&tmp);
         assert!(meta.is_windows_udf_iso);
+        assert!(meta.warning.is_none());
+    }
+
+    #[test]
+    fn test_inspect_image_formats_and_no_false_windows_detection() {
+        // 1. Plain El Torito ISO9660 (CD001 without MBR, UDF, or Microsoft PVD) must NOT be Windows
+        let iso_plain = temp_path("plain_linux.iso");
+        let mut data = vec![0u8; 65536];
+        data[0x8001..0x8006].copy_from_slice(b"CD001");
+        std::fs::write(&iso_plain, &data).unwrap();
+        let meta = inspect_image(&iso_plain).unwrap();
+        let _ = std::fs::remove_file(&iso_plain);
+        assert!(!meta.is_windows_udf_iso);
+
+        // 2. ISOHybrid (MBR + GPT + CD001)
+        let iso_hybrid = temp_path("ubuntu.iso");
+        let mut data = vec![0u8; 65536];
+        data[510] = 0x55;
+        data[511] = 0xAA;
+        data[512..520].copy_from_slice(b"EFI PART");
+        data[0x8001..0x8006].copy_from_slice(b"CD001");
+        std::fs::write(&iso_hybrid, &data).unwrap();
+        let meta = inspect_image(&iso_hybrid).unwrap();
+        let _ = std::fs::remove_file(&iso_hybrid);
+        assert!(!meta.is_windows_udf_iso);
+        assert!(meta.scheme.contains("ISOHybrid"));
+        assert!(meta.warning.is_none());
+
+        // 3. Compressed Apple UDIF (.dmg) with koly trailer
+        let dmg_path = temp_path("app.dmg");
+        let mut dmg_data = vec![0u8; 4096];
+        dmg_data[4096 - 512..4096 - 508].copy_from_slice(b"koly");
+        std::fs::write(&dmg_path, &dmg_data).unwrap();
+        let meta = inspect_image(&dmg_path).unwrap();
+        let _ = std::fs::remove_file(&dmg_path);
+        assert!(meta.scheme.contains("UDIF"));
+        assert!(meta.warning.is_some());
+
+        // 4. Compressed .img.gz with MBR signature
+        let gz_path = temp_path("disk.img.gz");
+        let mut raw = vec![0u8; 4096];
+        raw[510] = 0x55;
+        raw[511] = 0xAA;
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&raw).unwrap();
+        std::fs::write(&gz_path, enc.finish().unwrap()).unwrap();
+        let meta = inspect_image(&gz_path).unwrap();
+        let _ = std::fs::remove_file(&gz_path);
+        assert!(meta.is_compressed);
+        assert!(meta.scheme.contains("MBR"));
+
+        // 5. Corrupt .xz reports warning instead of silently pretending raw
+        let bad_xz = temp_path("corrupt.img.xz");
+        std::fs::write(&bad_xz, b"not_a_valid_xz_stream_at_all").unwrap();
+        let meta = inspect_image(&bad_xz).unwrap();
+        let _ = std::fs::remove_file(&bad_xz);
+        assert!(meta.warning.is_some());
+    }
+
+    #[test]
+    fn test_flash_stream_multi_chunk_full_fast_and_none() {
+        // 9.5 MB payload (2 full 4MB chunks + unaligned 1.5MB+123B tail)
+        let payload_len = CHUNK_SIZE * 2 + 1_500_123;
+        let mut payload = vec![0u8; payload_len];
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b = ((i * 31 + 7) & 0xFF) as u8;
+        }
+        payload[510] = 0x55;
+        payload[511] = 0xAA;
+
+        let expected_hash = format!("{:x}", Sha256::digest(&payload));
+        let drive_size = 16 * 1024 * 1024u64;
+
+        for mode in [VerifyMode::Full, VerifyMode::Fast, VerifyMode::None] {
+            let dev_path = temp_path(&format!("mock_dev_{:?}.bin", mode));
+            let mut dev = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&dev_path)
+                .unwrap();
+            dev.set_len(drive_size).unwrap();
+
+            let mut cursor = Cursor::new(&payload);
+            let pos = AtomicU64::new(0);
+            let mut phases = Vec::new();
+            let got_hash = flash_stream_to_device(
+                &mut cursor,
+                &mut dev,
+                drive_size,
+                payload_len as u64,
+                false,
+                &pos,
+                mode,
+                None,
+                |f| f.sync_all().map_err(Into::into),
+                &mut |p| phases.push(p.phase.to_string()),
+            )
+            .unwrap();
+
+            assert_eq!(got_hash, expected_hash);
+
+            // Read back exact payload bytes from mock device file and verify
+            dev.seek(SeekFrom::Start(0)).unwrap();
+            let mut written = vec![0u8; payload_len];
+            dev.read_exact(&mut written).unwrap();
+            assert_eq!(written, payload);
+
+            let _ = std::fs::remove_file(&dev_path);
+        }
+    }
+
+    #[test]
+    fn test_flash_stream_small_unaligned_and_exact_4mb() {
+        for size in [12345usize, CHUNK_SIZE] {
+            let mut payload = vec![0xA5u8; size];
+            payload[0] = 0xEB;
+            payload[510] = 0x55;
+            payload[511] = 0xAA;
+            let expected_hash = format!("{:x}", Sha256::digest(&payload));
+
+            let dev_path = temp_path(&format!("small_dev_{}.bin", size));
+            let mut dev = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&dev_path)
+                .unwrap();
+            dev.set_len(8 * 1024 * 1024).unwrap();
+
+            let mut cursor = Cursor::new(&payload);
+            let pos = AtomicU64::new(0);
+            let got = flash_stream_to_device(
+                &mut cursor,
+                &mut dev,
+                8 * 1024 * 1024,
+                size as u64,
+                false,
+                &pos,
+                VerifyMode::Full,
+                None,
+                |f| f.sync_all().map_err(Into::into),
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(got, expected_hash);
+
+            dev.seek(SeekFrom::Start(0)).unwrap();
+            let mut readback = vec![0u8; size];
+            dev.read_exact(&mut readback).unwrap();
+            assert_eq!(readback, payload);
+
+            let _ = std::fs::remove_file(&dev_path);
+        }
+    }
+
+    #[test]
+    fn test_flash_stream_detects_corruption_and_errors() {
+        // 1. Corrupt sector during flush -> VerifyMode::Full must fail
+        let payload = vec![0x5Au8; CHUNK_SIZE + 8192];
+        let dev_path = temp_path("corrupt_dev.bin");
+        let mut dev = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&dev_path)
+            .unwrap();
+        dev.set_len(8 * 1024 * 1024).unwrap();
+
+        let mut cursor = Cursor::new(&payload);
+        let pos = AtomicU64::new(0);
+        let err = flash_stream_to_device(
+            &mut cursor,
+            &mut dev,
+            8 * 1024 * 1024,
+            payload.len() as u64,
+            false,
+            &pos,
+            VerifyMode::Full,
+            None,
+            |f| {
+                // Corrupt a byte past 4MB during flush before verify
+                f.seek(SeekFrom::Start(CHUNK_SIZE as u64 + 100))?;
+                f.write_all(&[0xFF])?;
+                f.sync_all().map_err(Into::into)
+            },
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("mismatch"));
+        let _ = std::fs::remove_file(&dev_path);
+
+        // 2. Empty stream must fail
+        let dev_path2 = temp_path("empty_stream_dev.bin");
+        let mut dev2 = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&dev_path2)
+            .unwrap();
+        dev2.set_len(8 * 1024 * 1024).unwrap();
+        let mut empty_cursor = Cursor::new(Vec::<u8>::new());
+        let err2 = flash_stream_to_device(
+            &mut empty_cursor,
+            &mut dev2,
+            8 * 1024 * 1024,
+            1,
+            true,
+            &AtomicU64::new(0),
+            VerifyMode::Fast,
+            None,
+            |_| Ok(()),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err2.to_string().contains("0 bytes"));
+        let _ = std::fs::remove_file(&dev_path2);
+
+        // 3. Cancellation check
+        let cancel = AtomicBool::new(true);
+        let mut dev3 = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&dev_path2)
+            .unwrap();
+        dev3.set_len(8 * 1024 * 1024).unwrap();
+        let mut c3 = Cursor::new(&payload);
+        let err3 = flash_stream_to_device(
+            &mut c3,
+            &mut dev3,
+            8 * 1024 * 1024,
+            payload.len() as u64,
+            false,
+            &AtomicU64::new(0),
+            VerifyMode::Fast,
+            Some(&cancel),
+            |_| Ok(()),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(err3.to_string().contains("cancelled"));
+        let _ = std::fs::remove_file(&dev_path2);
+    }
+
+    #[test]
+    fn test_multistream_gzip_and_multistream_xz_decompression() {
+        // Multi-stream GZIP
+        let part1 = b"BootLite-Stream-One-";
+        let part2 = b"BootLite-Stream-Two!";
+        let mut gz_bytes = Vec::new();
+        {
+            let mut e1 = GzEncoder::new(&mut gz_bytes, Compression::fast());
+            e1.write_all(part1).unwrap();
+            e1.finish().unwrap();
+        }
+        {
+            let mut e2 = GzEncoder::new(&mut gz_bytes, Compression::fast());
+            e2.write_all(part2).unwrap();
+            e2.finish().unwrap();
+        }
+        let mut gz_reader =
+            open_decompressed_stream(Cursor::new(gz_bytes), CompressionKind::Gzip).unwrap();
+        let mut out_gz = Vec::new();
+        gz_reader.read_to_end(&mut out_gz).unwrap();
+        assert_eq!(out_gz, b"BootLite-Stream-One-BootLite-Stream-Two!");
+
+        // Multi-stream XZ with 4-byte zero padding between streams
+        let mut xz_bytes = Vec::new();
+        lzma_rs::xz_compress(&mut Cursor::new(part1), &mut xz_bytes).unwrap();
+        xz_bytes.extend_from_slice(&[0, 0, 0, 0]);
+        lzma_rs::xz_compress(&mut Cursor::new(part2), &mut xz_bytes).unwrap();
+        let mut xz_reader =
+            open_decompressed_stream(Cursor::new(xz_bytes), CompressionKind::Xz).unwrap();
+        let mut out_xz = Vec::new();
+        xz_reader.read_to_end(&mut out_xz).unwrap();
+        assert_eq!(out_xz, b"BootLite-Stream-One-BootLite-Stream-Two!");
+    }
+
+    #[test]
+    fn test_compute_image_sha256() {
+        let p = temp_path("sha256_check.bin");
+        let data = b"bootlite sha256 verification payload";
+        std::fs::write(&p, data).unwrap();
+        let expected = format!("{:x}", Sha256::digest(data));
+        let got = compute_image_sha256(&p, None, |_| {}).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(got, expected);
     }
 }

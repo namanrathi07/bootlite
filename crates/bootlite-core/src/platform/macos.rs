@@ -103,6 +103,9 @@ pub fn list_safe_usb_drives(allow_virtual: bool) -> Result<Vec<UsbDrive>> {
             .args(["info", &id])
             .output()
             .context("Failed to execute diskutil info")?;
+        if !info_out.status.success() {
+            continue;
+        }
         let info = String::from_utf8_lossy(&info_out.stdout);
 
         let mut model = String::from("USB Storage");
@@ -232,10 +235,10 @@ fn enable_nocache(file: &File) -> Result<()> {
     let fd = file.as_raw_fd();
     let ret = unsafe { libc::fcntl(fd, libc::F_NOCACHE, 1) };
     if ret == -1 {
-        anyhow::bail!(
-            "Failed to enable F_NOCACHE on raw descriptor: {}",
-            std::io::Error::last_os_error()
-        );
+        let err = std::io::Error::last_os_error();
+        if !matches!(err.raw_os_error(), Some(libc::ENOTTY | libc::ENOTSUP)) {
+            anyhow::bail!("Failed to enable F_NOCACHE on raw descriptor: {}", err);
+        }
     }
     Ok(())
 }
@@ -266,8 +269,18 @@ pub fn prepare_for_verify(file: &mut File) -> Result<()> {
         let _ = libc::fcntl(fd, libc::F_FULLFSYNC, 0);
         let _ = libc::fcntl(fd, libc::F_NOCACHE, 1);
     }
-    file.sync_all()
-        .context("Failed to flush macOS hardware cache")
+    match file.sync_all() {
+        Ok(()) => Ok(()),
+        Err(e)
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::ENOTTY | libc::EINVAL | libc::ENOTSUP)
+            ) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e).context("Failed to flush macOS hardware cache"),
+    }
 }
 
 pub fn finish_device(_file: Option<File>) {}

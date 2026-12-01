@@ -203,7 +203,7 @@ pub fn list_safe_usb_drives(allow_virtual: bool) -> Result<Vec<UsbDrive>> {
     let sys_disks = get_system_disk_numbers();
     let mut drives = Vec::new();
 
-    for disk_num in 1..16u32 {
+    for disk_num in 1..32u32 {
         if sys_disks.contains(&disk_num) {
             continue;
         }
@@ -595,22 +595,24 @@ pub fn format_drive_exfat(drive: &UsbDrive, label: &str, scheme: PartitionScheme
     } else {
         "MBR"
     };
+    let safe_label = label.replace('\'', "''");
 
     // 2. Synchronous PowerShell Storage Engine: sticks to fixed least-used drive letter W:
     let ps = format!(
         r#"
 $ErrorActionPreference = 'Stop'
-$used = (Get-Volume | Where-Object {{ $_.DriveLetter }}).DriveLetter
+$used = @((Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue).Name | ForEach-Object {{ [string]$_ }}) + @((Get-Volume | Where-Object {{ $_.DriveLetter }}).DriveLetter | ForEach-Object {{ [string]$_ }})
 $letter = 'W'
 if ($used -contains $letter) {{
     foreach ($cand in @('U','T','S','R','Q','P','O','N','M')) {{
         if ($used -notcontains $cand) {{ $letter = $cand; break }}
     }}
 }}
+Set-Disk -Number {disk_num} -IsReadOnly $false -ErrorAction SilentlyContinue
 try {{ Clear-Disk -Number {disk_num} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop }} catch {{}}
 Initialize-Disk -Number {disk_num} -PartitionStyle {style} -ErrorAction SilentlyContinue
 $p = New-Partition -DiskNumber {disk_num} -UseMaximumSize -DriveLetter $letter
-Format-Volume -Partition $p -FileSystem ExFAT -NewFileSystemLabel '{label}' -Confirm:$false | Out-Null
+Format-Volume -Partition $p -FileSystem ExFAT -NewFileSystemLabel '{safe_label}' -Confirm:$false | Out-Null
 "#
     );
 
@@ -629,8 +631,20 @@ Format-Volume -Partition $p -FileSystem ExFAT -NewFileSystemLabel '{label}' -Con
         .context("Failed to execute Windows Storage PowerShell for ExFAT format")?;
 
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        anyhow::bail!("USB ExFAT format failed on Disk {}: {}", disk_num, err);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let clean_err: String = stderr
+            .lines()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !l.starts_with('+') && !l.starts_with("At line:"))
+            .collect::<Vec<&str>>()
+            .join(" ");
+        let detail = if !clean_err.is_empty() {
+            clean_err
+        } else {
+            stdout.trim().to_string()
+        };
+        anyhow::bail!("USB ExFAT format failed on Disk {}: {}", disk_num, detail);
     }
     Ok(())
 }

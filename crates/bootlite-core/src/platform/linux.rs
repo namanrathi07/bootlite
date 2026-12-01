@@ -29,6 +29,18 @@ fn get_system_mounted_devs() -> Vec<(String, String)> {
     mounts
 }
 
+fn is_same_or_partition(dev: &str, base_dev: &str) -> bool {
+    if dev == base_dev {
+        return true;
+    }
+    if let Some(rest) = dev.strip_prefix(base_dev) {
+        rest.starts_with(|c: char| c.is_ascii_digit())
+            || (rest.starts_with('p') && rest[1..].starts_with(|c: char| c.is_ascii_digit()))
+    } else {
+        false
+    }
+}
+
 fn is_critical_mountpoint(mnt: &str) -> bool {
     matches!(
         mnt,
@@ -65,7 +77,7 @@ pub fn list_safe_usb_drives(allow_virtual: bool) -> Result<Vec<UsbDrive>> {
         let dev_prefix = format!("/dev/{}", name);
         if locked_prefixes
             .iter()
-            .any(|locked| locked == &dev_prefix || locked.starts_with(&dev_prefix))
+            .any(|locked| is_same_or_partition(locked, &dev_prefix))
         {
             continue;
         }
@@ -154,7 +166,7 @@ pub fn is_path_on_drive(path: &Path, drive: &UsbDrive) -> bool {
 
     let prefix = format!("/dev/{}", drive.id);
     if let Some(dev) = best_dev {
-        dev == prefix || dev.starts_with(&prefix)
+        is_same_or_partition(&dev, &prefix)
     } else {
         false
     }
@@ -167,7 +179,7 @@ pub fn unmount_drive(drive: &UsbDrive) -> Result<()> {
 
     let prefix = format!("/dev/{}", drive.id);
     for (dev, mnt) in get_system_mounted_devs() {
-        if dev == prefix || dev.starts_with(&prefix) {
+        if is_same_or_partition(&dev, &prefix) {
             if is_critical_mountpoint(&mnt) {
                 anyhow::bail!("Safety lock: Target drive contains critical mountpoint {}", mnt);
             }
@@ -251,11 +263,15 @@ pub fn format_drive_exfat(drive: &UsbDrive, label: &str, scheme: PartitionScheme
         PartitionScheme::Gpt => "gpt",
         PartitionScheme::Auto | PartitionScheme::Mbr => "msdos",
     };
-    let _ = Command::new("parted")
+    let parted_status = Command::new("parted")
         .args([
             "-s", &dev, "mklabel", table, "mkpart", "primary", "ntfs", "1MiB", "100%",
         ])
-        .status();
+        .status()
+        .context("Failed to execute parted (ensure parted is installed)")?;
+    if !parted_status.success() {
+        anyhow::bail!("parted failed while creating partition table on {}", dev);
+    }
 
     let _ = Command::new("partprobe").arg(&dev).status();
     std::thread::sleep(std::time::Duration::from_millis(500));

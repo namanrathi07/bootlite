@@ -290,7 +290,7 @@ impl WindowsUnattendConfig {
         if self.extract_autopilot_hash {
             // Runs directly from the USB drive and saves the CSV back to the USB drive (\AutoPilot\)
             firstlogon_commands.push(
-                r#"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' } | ForEach-Object { $s = \"$($_.DriveLetter):\AutoPilot\Extract-AutoPilotHash.ps1\"; if (Test-Path -LiteralPath $s) { & $s } }""#.to_string(),
+                r#"powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveLetter -ne 'C' } | ForEach-Object { $s = ($_.DriveLetter + ':\AutoPilot\Extract-AutoPilotHash.ps1'); if (Test-Path -LiteralPath $s) { & $s } }""#.to_string(),
             );
         }
         if self.enabled {
@@ -475,5 +475,35 @@ mod tests {
         assert!(xml.contains("Microsoft-Windows-International-Core-WinPE"));
         assert!(xml.contains("<component name=\"Microsoft-Windows-International-Core\""));
         assert!(!xml.contains("C:\\Windows\\Panther"));
+        assert!(xml.contains("W269N-WFGWX-YVC9B-4J6C9-T83GX"));
+    }
+
+    #[test]
+    fn test_unattend_xml_escaping_and_editions_and_autopilot_only() {
+        let mut cfg = WindowsUnattendConfig {
+            edition: WindowsEdition::PromptUser,
+            local_username: "Admin&<1>".to_string(),
+            local_password: "P@\"'w".to_string(),
+            computer_name: "PC<01>".to_string(),
+            custom_firstlogon_cmd: "echo A & B".to_string(),
+            ..Default::default()
+        };
+        let xml = cfg.generate_xml();
+        assert!(!xml.contains("<Key>"));
+        assert!(xml.contains("<Name>Admin&amp;&lt;1&gt;</Name>"));
+        assert!(xml.contains("<Value>P@&quot;&apos;w</Value>"));
+        assert!(xml.contains("<ComputerName>PC&lt;01&gt;</ComputerName>"));
+        assert!(xml.contains("<CommandLine>echo A &amp; B</CommandLine>"));
+        assert!(!xml.contains(r#"\"$"#));
+        assert!(cfg.active_tweak_count() >= 10);
+
+        cfg.enabled = false;
+        cfg.extract_autopilot_hash = true;
+        assert!(cfg.should_inject_unattend());
+        assert_eq!(cfg.active_tweak_count(), 1);
+        let ap_only = cfg.generate_xml();
+        assert!(!ap_only.contains("windowsPE"));
+        assert!(ap_only.contains("FirstLogonCommands"));
+        assert!(ap_only.contains("Extract-AutoPilotHash.ps1"));
     }
 }

@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use bootlite_core::{
-    eject_drive, flash_and_verify_with_options, inspect_image, list_safe_usb_drives,
-    normalize_sha256_input, reset_and_format_drive_with_scheme, PartitionScheme, VerifyMode,
+    eject_drive, flash_and_verify_detailed, inspect_image, is_valid_sha256_hex,
+    list_safe_usb_drives, normalize_sha256_input, reset_and_format_drive_with_scheme,
+    PartitionScheme, VerifyMode,
 };
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
@@ -122,6 +123,15 @@ fn main() -> Result<()> {
         } => {
             let parsed_scheme = parse_scheme(&scheme)?;
             let parsed_verify = parse_verify(&verify)?;
+            let normalized_expected = expected_sha256.as_deref().and_then(normalize_sha256_input);
+            if let Some(ref exp) = normalized_expected {
+                if !is_valid_sha256_hex(exp) {
+                    anyhow::bail!(
+                        "Invalid --expected-sha256 value '{}' (must be 64 hexadecimal characters)",
+                        exp
+                    );
+                }
+            }
             let meta = inspect_image(&image)?;
             println!(
                 "Image Layout: {} ({}) | Scheme: {} | Verify: {}",
@@ -148,11 +158,13 @@ fn main() -> Result<()> {
                 .progress_chars("#>-"),
             );
 
-            let hash = flash_and_verify_with_options(
+            let outcome = flash_and_verify_detailed(
                 &image,
                 &target,
                 parsed_scheme,
                 parsed_verify,
+                None,
+                normalized_expected.as_deref(),
                 None,
                 |prog| {
                     pb.set_length(prog.total_bytes);
@@ -162,18 +174,14 @@ fn main() -> Result<()> {
             )?;
             pb.finish_with_message("Verified!");
 
-            println!("Stream SHA-256: {}", hash);
-            if let Some(exp_raw) = expected_sha256 {
-                if let Some(exp) = normalize_sha256_input(&exp_raw) {
-                    if exp != hash {
-                        anyhow::bail!(
-                            "Expected SHA-256 mismatch! Expected: {}, Flashed: {}",
-                            exp,
-                            hash
-                        );
-                    }
-                    println!("Expected SHA-256 matched!");
+            println!("Stream SHA-256: {}", outcome.stream_sha256);
+            if let Some(ref src_hash) = outcome.source_file_sha256 {
+                if src_hash != &outcome.stream_sha256 {
+                    println!("Source SHA-256: {}", src_hash);
                 }
+            }
+            if normalized_expected.is_some() {
+                println!("Expected SHA-256 matched!");
             }
 
             if eject {
@@ -206,4 +214,61 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_scheme_and_verify() {
+        assert_eq!(parse_scheme("auto").unwrap(), PartitionScheme::Auto);
+        assert_eq!(parse_scheme("GPT").unwrap(), PartitionScheme::Gpt);
+        assert_eq!(parse_scheme("mbr").unwrap(), PartitionScheme::Mbr);
+        assert!(parse_scheme("invalid").is_err());
+
+        assert_eq!(parse_verify("fast").unwrap(), VerifyMode::Fast);
+        assert_eq!(parse_verify("FULL").unwrap(), VerifyMode::Full);
+        assert_eq!(parse_verify("off").unwrap(), VerifyMode::None);
+        assert_eq!(parse_verify("none").unwrap(), VerifyMode::None);
+        assert!(parse_verify("bogus").is_err());
+    }
+
+    #[test]
+    fn test_cli_parsing() {
+        let cli = Cli::try_parse_from([
+            "bootlite-cli",
+            "flash",
+            "--image",
+            "ubuntu.iso",
+            "--drive",
+            "disk4",
+            "--scheme",
+            "gpt",
+            "--verify",
+            "full",
+            "--eject",
+            "--virtual-disks",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Flash {
+                image,
+                drive,
+                scheme,
+                verify,
+                eject,
+                virtual_disks,
+                ..
+            } => {
+                assert_eq!(image, PathBuf::from("ubuntu.iso"));
+                assert_eq!(drive, "disk4");
+                assert_eq!(scheme, "gpt");
+                assert_eq!(verify, "full");
+                assert!(eject);
+                assert!(virtual_disks);
+            }
+            _ => panic!("expected flash subcommand"),
+        }
+    }
 }

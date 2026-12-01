@@ -27,7 +27,7 @@ pub fn encode_powershell_utf16le_base64(script: &str) -> String {
         bytes.extend_from_slice(&u.to_le_bytes());
     }
 
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -64,7 +64,7 @@ pub fn build_windows_storage_ps_script(
     } else {
         "MBR"
     };
-    let is_active = if style == "MBR" { "$true" } else { "$false" };
+    let active_arg = if style == "MBR" { " -IsActive" } else { "" };
     let max_fat32_arg = if drive_size_bytes > 32 * 1024 * 1024 * 1024 {
         "-Size 32000MB"
     } else {
@@ -75,7 +75,7 @@ pub fn build_windows_storage_ps_script(
         format!(
             r#"
 $ErrorActionPreference = 'Stop'
-$used = (Get-Volume | Where-Object {{ $_.DriveLetter }}).DriveLetter
+$used = @((Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue).Name | ForEach-Object {{ [string]$_ }}) + @((Get-Volume | Where-Object {{ $_.DriveLetter }}).DriveLetter | ForEach-Object {{ [string]$_ }})
 $efiLetter = '{FIXED_WINBOOT_LETTER}'
 if ($used -contains $efiLetter) {{
     foreach ($c in @('U','T','S','R','Q','P','O','N','M')) {{
@@ -91,7 +91,7 @@ if (($used -contains $dataLetter) -or ($dataLetter -eq $efiLetter)) {{
 Set-Disk -Number {disk_num} -IsReadOnly $false -ErrorAction SilentlyContinue
 try {{ Clear-Disk -Number {disk_num} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop }} catch {{}}
 Initialize-Disk -Number {disk_num} -PartitionStyle {style} -ErrorAction SilentlyContinue
-$p1 = New-Partition -DiskNumber {disk_num} -Size 1024MB -DriveLetter $efiLetter -IsActive:{is_active}
+$p1 = New-Partition -DiskNumber {disk_num} -Size 1024MB -DriveLetter $efiLetter{active_arg}
 Format-Volume -Partition $p1 -FileSystem FAT32 -NewFileSystemLabel 'WINBOOT' -Confirm:$false | Out-Null
 $p2 = New-Partition -DiskNumber {disk_num} -UseMaximumSize -DriveLetter $dataLetter
 Format-Volume -Partition $p2 -FileSystem NTFS -NewFileSystemLabel 'WINSETUP' -Confirm:$false | Out-Null
@@ -103,7 +103,7 @@ Write-Output "WINSETUP_ROOT:${{dataLetter}}:\"
         format!(
             r#"
 $ErrorActionPreference = 'Stop'
-$used = (Get-Volume | Where-Object {{ $_.DriveLetter }}).DriveLetter
+$used = @((Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue).Name | ForEach-Object {{ [string]$_ }}) + @((Get-Volume | Where-Object {{ $_.DriveLetter }}).DriveLetter | ForEach-Object {{ [string]$_ }})
 $dataLetter = '{FIXED_WINSETUP_LETTER}'
 if ($used -contains $dataLetter) {{
     foreach ($c in @('U','T','S','R','Q','P','O','N','M')) {{
@@ -113,7 +113,7 @@ if ($used -contains $dataLetter) {{
 Set-Disk -Number {disk_num} -IsReadOnly $false -ErrorAction SilentlyContinue
 try {{ Clear-Disk -Number {disk_num} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop }} catch {{}}
 Initialize-Disk -Number {disk_num} -PartitionStyle {style} -ErrorAction SilentlyContinue
-$p1 = New-Partition -DiskNumber {disk_num} {max_fat32_arg} -DriveLetter $dataLetter -IsActive:{is_active}
+$p1 = New-Partition -DiskNumber {disk_num} {max_fat32_arg} -DriveLetter $dataLetter{active_arg}
 Format-Volume -Partition $p1 -FileSystem FAT32 -NewFileSystemLabel 'WINSETUP' -Confirm:$false | Out-Null
 Write-Output "WINSETUP_ROOT:${{dataLetter}}:\"
 "#
@@ -173,6 +173,7 @@ fn is_uefi_boot_file(rel_lower: &str) -> bool {
         || rel_lower == "sources/boot.wim"
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_and_hash_file<F>(
     src: &Path,
     dst: &Path,
@@ -234,6 +235,7 @@ where
     Ok(file_hasher.finalize().into())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verify_usb_file_readback<F>(
     usb_file: &Path,
     expected_digest: &[u8; 32],
@@ -288,7 +290,12 @@ where
     Ok(())
 }
 
-fn fast_verify_spot_check(src_file: &Path, usb_file: &Path, file_len: u64) -> Result<()> {
+fn fast_verify_spot_check(
+    src_file: &Path,
+    usb_file: &Path,
+    file_len: u64,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<()> {
     let meta = with_fs_retry(|| fs::metadata(usb_file)).with_context(|| {
         format!(
             "Missing written file on USB drive: {}",
@@ -324,6 +331,11 @@ fn fast_verify_spot_check(src_file: &Path, usb_file: &Path, file_len: u64) -> Re
     };
 
     for off in offsets {
+        if let Some(flag) = cancel_flag {
+            if flag.load(Ordering::Relaxed) {
+                anyhow::bail!("Verification cancelled by user");
+            }
+        }
         src.seek(SeekFrom::Start(off))?;
         dst.seek(SeekFrom::Start(off))?;
         let to_read = ((file_len - off) as usize).min(sample_size);
@@ -492,7 +504,7 @@ where
                     || rel_lower == "boot/bcd"
                     || rel_lower == "efi/microsoft/boot/bcd"
                 {
-                    fast_verify_spot_check(src_path, usb_path, *file_len)?;
+                    fast_verify_spot_check(src_path, usb_path, *file_len, cancel_flag)?;
                 }
             }
         }
@@ -546,7 +558,7 @@ fn get_macos_slice_mountpoint(slice_dev: &str) -> Option<PathBuf> {
 pub fn flash_windows_iso_to_usb<F>(
     image_path: &Path,
     drive: &UsbDrive,
-    _scheme: PartitionScheme,
+    scheme: PartitionScheme,
     verify_mode: VerifyMode,
     unattend_xml: Option<&str>,
     cancel_flag: Option<&AtomicBool>,
@@ -559,7 +571,7 @@ where
         anyhow::bail!("Safety lock: Refusing to format internal system disk");
     }
 
-    let iso_size = fs::metadata(image_path)?.len();
+    let iso_size = crate::image_file_size(image_path)?;
     if drive.size_bytes < iso_size + WIN_ISO_OVERHEAD_BYTES {
         anyhow::bail!(
             "Target USB drive ({} bytes) is too small for Windows Setup ISO ({} bytes + 700 MB boot overhead)",
@@ -626,6 +638,11 @@ where
 
     let needs_dual = has_large_wim_file(&iso_mount)?;
     let disk_node = format!("/dev/{}", drive.id);
+    let _ = crate::platform::unmount_drive(drive);
+    let map_format = match scheme {
+        PartitionScheme::Gpt => "GPTFormat",
+        PartitionScheme::Auto | PartitionScheme::Mbr => "MBRFormat",
+    };
 
     let stream_hash = if needs_dual {
         on_progress(FlashProgress {
@@ -639,10 +656,10 @@ where
             .args([
                 "partitionDisk",
                 &disk_node,
-                "MBRFormat",
+                map_format,
                 "MS-DOS",
                 "WINBOOT",
-                "900M",
+                "1024M",
                 "ExFAT",
                 "WINSETUP",
                 "R",
@@ -679,7 +696,7 @@ where
         });
 
         let part_status = Command::new("diskutil")
-            .args(["eraseDisk", "MS-DOS", "WINSETUP", "MBRFormat", &disk_node])
+            .args(["eraseDisk", "MS-DOS", "WINSETUP", map_format, &disk_node])
             .status()
             .context("Failed to format USB drive as FAT32")?;
 
@@ -1017,7 +1034,7 @@ where
                 "primary",
                 "fat32",
                 "1MiB",
-                "901MiB",
+                "1025MiB",
                 "set",
                 "1",
                 boot_flag,
@@ -1025,7 +1042,7 @@ where
                 "mkpart",
                 "primary",
                 "ntfs",
-                "901MiB",
+                "1025MiB",
                 "100%",
             ])
             .status()
@@ -1047,9 +1064,17 @@ where
             (format!("/dev/{}1", drive.id), format!("/dev/{}2", drive.id))
         };
 
-        let _ = Command::new("mkfs.vfat")
+        let vfat_ok = Command::new("mkfs.vfat")
             .args(["-F", "32", "-n", "WINBOOT", &p1])
-            .status();
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !vfat_ok {
+            anyhow::bail!(
+                "Failed to format {} as FAT32 — please install dosfstools",
+                p1
+            );
+        }
 
         let ntfs_ok = Command::new("mkfs.ntfs")
             .args(["-Q", "-L", "WINSETUP", &p2])
@@ -1123,9 +1148,17 @@ where
             format!("/dev/{}1", drive.id)
         };
 
-        let _ = Command::new("mkfs.vfat")
+        let vfat_ok = Command::new("mkfs.vfat")
             .args(["-F", "32", "-n", "WINSETUP", &p1])
-            .status();
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !vfat_ok {
+            anyhow::bail!(
+                "Failed to format {} as FAT32 — please install dosfstools",
+                p1
+            );
+        }
 
         let m3 = Command::new("mount")
             .args([p1.as_str(), &data_mnt.to_string_lossy()])
@@ -1165,5 +1198,103 @@ mod tests {
         assert!(dual_ps.contains("Clear-Disk -Number 2"));
         assert!(dual_ps.contains("NewFileSystemLabel 'WINBOOT'"));
         assert!(dual_ps.contains("NewFileSystemLabel 'WINSETUP'"));
+        assert!(dual_ps.contains("-IsActive"));
+        assert!(dual_ps.contains("Get-PSDrive"));
+    }
+
+    #[test]
+    fn test_windows_storage_ps_script_gpt_omits_isactive_and_caps_fat32() {
+        let gpt_single = build_windows_storage_ps_script(
+            3,
+            PartitionScheme::Gpt,
+            false,
+            64 * 1024 * 1024 * 1024,
+        );
+        assert!(gpt_single.contains("-PartitionStyle GPT"));
+        assert!(!gpt_single.contains("-IsActive"));
+        assert!(gpt_single.contains("-Size 32000MB"));
+    }
+
+    #[test]
+    fn test_encode_powershell_utf16le_base64() {
+        // "hi" in UTF-16LE is 0x68 0x00 0x69 0x00 -> base64 "aABpAA=="
+        assert_eq!(encode_powershell_utf16le_base64("hi"), "aABpAA==");
+    }
+
+    #[test]
+    fn test_copy_and_verify_windows_tree_dual_and_single() {
+        let base = std::env::temp_dir().join(format!(
+            "bootlite_win_tree_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let iso_root = base.join("iso");
+        let efi_dir = base.join("efi");
+        let data_dir = base.join("data");
+        fs::create_dir_all(iso_root.join("efi/boot")).unwrap();
+        fs::create_dir_all(iso_root.join("sources")).unwrap();
+        fs::create_dir_all(&efi_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        fs::write(iso_root.join("bootmgr"), b"BOOTMGR").unwrap();
+        fs::write(iso_root.join("efi/boot/bootx64.efi"), b"EFI_STUB").unwrap();
+        fs::write(iso_root.join("sources/boot.wim"), b"BOOTWIM_DATA").unwrap();
+        fs::write(iso_root.join("sources/install.wim"), b"INSTALLWIM_DATA").unwrap();
+
+        let xml = "<unattend/>";
+        let mut phases = Vec::new();
+        let hash = copy_and_verify_windows_tree(
+            &iso_root,
+            Some(&efi_dir),
+            &data_dir,
+            VerifyMode::Full,
+            Some(xml),
+            None,
+            &mut |p| phases.push(p.phase.to_string()),
+        )
+        .unwrap();
+        assert_eq!(hash.len(), 64);
+
+        // Dual partition layout assertions
+        assert!(efi_dir.join("efi/boot/bootx64.efi").is_file());
+        assert!(efi_dir.join("sources/boot.wim").is_file());
+        assert!(!data_dir.join("sources/boot.wim").exists());
+        assert!(data_dir.join("sources/install.wim").is_file());
+        assert_eq!(
+            fs::read_to_string(efi_dir.join("autounattend.xml")).unwrap(),
+            xml
+        );
+        assert_eq!(
+            fs::read_to_string(data_dir.join("autounattend.xml")).unwrap(),
+            xml
+        );
+        assert!(efi_dir.join("AutoPilot/Extract-AutoPilotHash.ps1").is_file());
+        assert!(data_dir.join("AutoPilot/Extract-AutoPilotHash.cmd").is_file());
+
+        // Fast verify should pass on matching tree
+        let fast_hash = copy_and_verify_windows_tree(
+            &iso_root,
+            None,
+            &data_dir,
+            VerifyMode::Fast,
+            None,
+            None,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(fast_hash.len(), 64);
+
+        // Tamper detection check
+        fs::write(data_dir.join("bootmgr"), b"TAMPER!").unwrap();
+        let err = fast_verify_spot_check(
+            &iso_root.join("bootmgr"),
+            &data_dir.join("bootmgr"),
+            7,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("mismatch"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

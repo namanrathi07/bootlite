@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use bootlite_core::{
-    compute_image_sha256, eject_drive, flash_and_verify_with_unattend, inspect_image,
-    is_image_on_drive, list_safe_usb_drives, normalize_sha256_input,
+    compute_image_sha256, eject_drive, flash_and_verify_detailed, image_file_size, inspect_image,
+    is_image_on_drive, is_valid_sha256_hex, list_safe_usb_drives, normalize_sha256_input,
     reset_and_format_drive_with_scheme, windows_iso::WIN_ISO_OVERHEAD_BYTES, ImageMetadata,
     PartitionScheme, UsbDrive, VerifyMode, WindowsEdition, WindowsUnattendConfig,
 };
@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, RichText, Sense, Shape
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -119,22 +120,29 @@ fn is_elevated() -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn escape_applescript_shell_arg(s: &str) -> String {
+    let shell_single = format!("'{}'", s.replace('\'', "'\"'\"'"));
+    shell_single.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
 fn relaunch_elevated(image_arg: Option<&PathBuf>) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let exe = std::env::current_exe()?;
         let uid = unsafe { libc::getuid() };
+        let exe_escaped = escape_applescript_shell_arg(&exe.to_string_lossy());
         let script = match image_arg {
-            Some(img) => format!(
-                "do shell script \"SUDO_UID={} \\\"{}\\\" \\\"{}\\\" > /dev/null 2>&1 &\" with administrator privileges",
-                uid,
-                exe.display(),
-                img.display()
-            ),
+            Some(img) => {
+                let img_escaped = escape_applescript_shell_arg(&img.to_string_lossy());
+                format!(
+                    "do shell script \"SUDO_UID={} {} {} > /dev/null 2>&1 &\" with administrator privileges",
+                    uid, exe_escaped, img_escaped
+                )
+            }
             None => format!(
-                "do shell script \"SUDO_UID={} \\\"{}\\\" > /dev/null 2>&1 &\" with administrator privileges",
-                uid,
-                exe.display()
+                "do shell script \"SUDO_UID={} {} > /dev/null 2>&1 &\" with administrator privileges",
+                uid, exe_escaped
             ),
         };
         let status = std::process::Command::new("osascript")
@@ -419,12 +427,10 @@ fn build_window_icon() -> egui::IconData {
             } else {
                 let nx = (x as f32 - 32.0) / 18.0;
                 let ny = (y as f32 - 32.0) / 18.0;
-                let in_bolt = (ny >= -0.85
-                    && ny <= 0.08
+                let in_bolt = ((-0.85..=0.08).contains(&ny)
                     && nx >= -0.55 + (ny + 0.08) * 0.65
                     && nx <= 0.15 - (ny + 0.08) * 0.35)
-                    || (ny >= -0.08
-                        && ny <= 0.85
+                    || ((-0.08..=0.85).contains(&ny)
                         && nx <= 0.55 - (ny - 0.08) * 0.65
                         && nx >= -0.15 + (ny - 0.08) * 0.35);
                 if in_bolt {
@@ -475,39 +481,32 @@ fn main() -> eframe::Result<()> {
             style.spacing.scroll.bar_outer_margin = 2.0;
             style.spacing.scroll.foreground_color = true;
 
-        let mut visuals = egui::Visuals::dark();
-        visuals.widgets.noninteractive.bg_fill = BG_CARD;
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-        visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
-        visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 41, 59);
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85));
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-        visuals.widgets.inactive.rounding = egui::Rounding::same(7.0);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(37, 99, 235);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(37, 99, 235);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, Color32::from_rgb(96, 165, 250));
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-        visuals.widgets.hovered.rounding = egui::Rounding::same(7.0);
-        visuals.widgets.hovered.expansion = 1.5;
-        visuals.widgets.active.bg_fill = Color32::from_rgb(29, 78, 216);
-        visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 78, 216);
-        visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-        visuals.widgets.active.rounding = egui::Rounding::same(7.0);
-        visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
-        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+            let mut visuals = egui::Visuals::dark();
             visuals.panel_fill = BG_APP;
             visuals.window_fill = BG_CARD;
             visuals.window_rounding = 12.0.into();
             visuals.widgets.noninteractive.bg_fill = BG_CARD;
+            visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
+            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
             visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
+            visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 41, 59);
+            visuals.widgets.inactive.bg_stroke =
+                Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85));
+            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
             visuals.widgets.inactive.rounding = 7.0.into();
             visuals.widgets.hovered.bg_fill = Color32::from_rgb(37, 99, 235);
-            visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, Color32::from_rgb(96, 165, 250));
+            visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(37, 99, 235);
+            visuals.widgets.hovered.bg_stroke =
+                Stroke::new(1.5_f32, Color32::from_rgb(96, 165, 250));
+            visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
             visuals.widgets.hovered.expansion = 1.0;
             visuals.widgets.hovered.rounding = 7.0.into();
             visuals.widgets.active.bg_fill = ACCENT_PRIMARY;
+            visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 78, 216);
+            visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
             visuals.widgets.active.rounding = 7.0.into();
+            visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
+            visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
             style.visuals = visuals;
             cc.egui_ctx.set_style(style);
             Ok(Box::new(BootLiteApp::new()))
@@ -539,12 +538,15 @@ enum JobStatus {
     Error(String),
 }
 
+type DrivePollResult = (bool, Vec<UsbDrive>, Vec<bool>);
+
 struct BootLiteApp {
     image_path: Option<PathBuf>,
     image_size: u64,
     image_meta: Option<ImageMetadata>,
     expected_sha256: String,
     drives: Vec<UsbDrive>,
+    drive_has_source: Vec<bool>,
     selected_drive_idx: Option<usize>,
     allow_virtual: bool,
     auto_eject: bool,
@@ -561,6 +563,8 @@ struct BootLiteApp {
     show_log_drawer: bool,
     has_root: bool,
     last_hotplug_poll: Instant,
+    poll_rx: Option<mpsc::Receiver<DrivePollResult>>,
+    poll_in_flight: bool,
     cancel_flag: Arc<AtomicBool>,
     status: Arc<Mutex<JobStatus>>,
     logs: Arc<Mutex<Vec<String>>>,
@@ -588,6 +592,7 @@ impl BootLiteApp {
             image_meta: None,
             expected_sha256: String::new(),
             drives: Vec::new(),
+            drive_has_source: Vec::new(),
             selected_drive_idx: None,
             allow_virtual: false,
             auto_eject: false,
@@ -604,6 +609,8 @@ impl BootLiteApp {
             show_log_drawer: true,
             has_root,
             last_hotplug_poll: Instant::now(),
+            poll_rx: None,
+            poll_in_flight: false,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             status: Arc::new(Mutex::new(JobStatus::Idle)),
             logs,
@@ -618,6 +625,19 @@ impl BootLiteApp {
         app
     }
 
+    fn recompute_drive_source_flags(&mut self) {
+        self.drive_has_source = self
+            .drives
+            .iter()
+            .map(|d| {
+                self.image_path
+                    .as_ref()
+                    .map(|p| is_image_on_drive(p, d))
+                    .unwrap_or(false)
+            })
+            .collect();
+    }
+
     fn set_image(&mut self, path: PathBuf) {
         if path.is_dir() {
             push_log(
@@ -630,11 +650,11 @@ impl BootLiteApp {
             return;
         }
 
-        self.image_size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        self.image_size = image_file_size(&path).unwrap_or(0);
         if self.image_size == 0 {
             push_log(
                 &self.logs,
-                format!("[ERROR] Selected file '{}' is empty (0 bytes)", path.display()),
+                format!("[ERROR] Selected file '{}' is empty (0 bytes) or unreadable", path.display()),
             );
             return;
         }
@@ -672,6 +692,7 @@ impl BootLiteApp {
         }
 
         self.image_path = Some(path);
+        self.recompute_drive_source_flags();
     }
 
     fn browse_image(&mut self) {
@@ -690,14 +711,15 @@ impl BootLiteApp {
         }
     }
 
-    fn refresh_drives(&mut self, force_log: bool) {
+    fn apply_drive_scan(&mut self, drives: Vec<UsbDrive>, has_source: Vec<bool>, force_log: bool) {
         let prev_ids: Vec<String> = self.drives.iter().map(|d| d.id.clone()).collect();
         let selected_id = self
             .selected_drive_idx
             .and_then(|idx| self.drives.get(idx))
             .map(|d| d.id.clone());
 
-        self.drives = list_safe_usb_drives(self.allow_virtual).unwrap_or_default();
+        self.drives = drives;
+        self.drive_has_source = has_source;
         let new_ids: Vec<String> = self.drives.iter().map(|d| d.id.clone()).collect();
         let changed = prev_ids != new_ids;
 
@@ -736,9 +758,61 @@ impl BootLiteApp {
         self.last_hotplug_poll = Instant::now();
     }
 
+    fn refresh_drives(&mut self, force_log: bool) {
+        let drives = list_safe_usb_drives(self.allow_virtual).unwrap_or_default();
+        let has_source = drives
+            .iter()
+            .map(|d| {
+                self.image_path
+                    .as_ref()
+                    .map(|p| is_image_on_drive(p, d))
+                    .unwrap_or(false)
+            })
+            .collect();
+        self.apply_drive_scan(drives, has_source, force_log);
+    }
+
+    fn poll_drives_async(&mut self) {
+        if self.poll_in_flight {
+            return;
+        }
+        let allow_virtual = self.allow_virtual;
+        let image_path = self.image_path.clone();
+        let (tx, rx) = mpsc::channel();
+        self.poll_rx = Some(rx);
+        self.poll_in_flight = true;
+        self.last_hotplug_poll = Instant::now();
+
+        thread::spawn(move || {
+            let drives = list_safe_usb_drives(allow_virtual).unwrap_or_default();
+            let has_source = drives
+                .iter()
+                .map(|d| {
+                    image_path
+                        .as_ref()
+                        .map(|p| is_image_on_drive(p, d))
+                        .unwrap_or(false)
+                })
+                .collect();
+            let _ = tx.send((allow_virtual, drives, has_source));
+        });
+    }
+
     fn start_file_hash_check(&mut self) {
         let Some(image_path) = self.image_path.clone() else { return };
         let expected_opt = normalize_sha256_input(&self.expected_sha256);
+        if let Some(ref exp) = expected_opt {
+            if !is_valid_sha256_hex(exp) {
+                let msg = format!(
+                    "Invalid Expected SHA-256 format '{}' (must be 64 hexadecimal characters)",
+                    exp
+                );
+                push_log(&self.logs, format!("[ERROR] {}", msg));
+                *self.status.lock().unwrap() = JobStatus::Error(msg);
+                return;
+            }
+        }
+        self.show_log_drawer = true;
 
         self.cancel_flag.store(false, Ordering::Relaxed);
         let cancel_clone = Arc::clone(&self.cancel_flag);
@@ -881,9 +955,25 @@ impl BootLiteApp {
         let Some(idx) = self.selected_drive_idx else { return };
         let Some(drive) = self.drives.get(idx).cloned() else { return };
         let expected_opt = normalize_sha256_input(&self.expected_sha256);
+        if let Some(ref exp) = expected_opt {
+            if !is_valid_sha256_hex(exp) {
+                let msg = format!(
+                    "Invalid Expected SHA-256 format '{}' (must be 64 hexadecimal characters)",
+                    exp
+                );
+                push_log(&self.logs, format!("[ERROR] {}", msg));
+                *self.status.lock().unwrap() = JobStatus::Error(msg);
+                return;
+            }
+        }
         let should_eject = self.auto_eject;
         let scheme = self.partition_scheme;
         let vmode = self.verify_mode;
+        let is_win_iso = self
+            .image_meta
+            .as_ref()
+            .map(|m| m.is_windows_udf_iso)
+            .unwrap_or(false);
         let unattend_cfg = self.unattend_config.clone();
 
         self.cancel_flag.store(false, Ordering::Relaxed);
@@ -903,13 +993,13 @@ impl BootLiteApp {
                 vmode.label()
             ),
         );
-        if unattend_cfg.extract_autopilot_hash {
+        if is_win_iso && unattend_cfg.extract_autopilot_hash {
             push_log(
                 &logs_clone,
                 "AutoPilot Hash Extractor ACTIVE -> Provisioning \\AutoPilot\\Extract-AutoPilotHash.ps1 on USB",
             );
         }
-        if unattend_cfg.should_inject_unattend() {
+        if is_win_iso && unattend_cfg.should_inject_unattend() {
             push_log(
                 &logs_clone,
                 format!(
@@ -943,12 +1033,13 @@ impl BootLiteApp {
             let mut last_phase = String::new();
             let mut last_logged_bucket: u64 = 0;
 
-            let result = flash_and_verify_with_unattend(
+            let result = flash_and_verify_detailed(
                 &image_path,
                 &drive,
                 scheme,
                 vmode,
-                Some(&unattend_cfg),
+                if is_win_iso { Some(&unattend_cfg) } else { None },
+                expected_opt.as_deref(),
                 Some(&cancel_clone),
                 |prog| {
                     let fraction = if prog.total_bytes > 0 {
@@ -1004,34 +1095,27 @@ impl BootLiteApp {
 
             let total_elapsed = job_start.elapsed().as_secs();
             match result {
-                Ok(hash) => {
-                    push_log(&logs_clone, format!("Stream SHA-256: {}", hash));
-                    if let Some(exp) = expected_opt {
-                        if exp != hash {
-                            let err_msg = format!(
-                                "Expected SHA-256 mismatch! Expected: {}, Flashed: {}",
-                                exp, hash
-                            );
-                            push_log(&logs_clone, format!("[ERROR] {}", err_msg));
-                            *status_clone.lock().unwrap() = JobStatus::Error(err_msg);
-                            return;
-                        } else {
-                            push_log(
-                                &logs_clone,
-                                "[OK] Flashed stream matches your expected SHA-256 checksum!",
-                            );
+                Ok(outcome) => {
+                    push_log(&logs_clone, format!("Stream SHA-256: {}", outcome.stream_sha256));
+                    if let Some(ref src_hash) = outcome.source_file_sha256 {
+                        if src_hash != &outcome.stream_sha256 {
+                            push_log(&logs_clone, format!("Source SHA-256: {}", src_hash));
                         }
+                    }
+                    if expected_opt.is_some() {
+                        push_log(
+                            &logs_clone,
+                            "[OK] Flashed image matches your expected SHA-256 checksum!",
+                        );
                     }
 
                     let mut ejected = false;
-                    if should_eject {
-                        if eject_drive(&drive).is_ok() {
-                            ejected = true;
-                            push_log(
-                                &logs_clone,
-                                format!("[OK] Safely powered off & ejected {}", drive.id),
-                            );
-                        }
+                    if should_eject && eject_drive(&drive).is_ok() {
+                        ejected = true;
+                        push_log(
+                            &logs_clone,
+                            format!("[OK] Safely powered off & ejected {}", drive.id),
+                        );
                     }
 
                     push_log(
@@ -1042,7 +1126,7 @@ impl BootLiteApp {
                         ),
                     );
                     *status_clone.lock().unwrap() = JobStatus::Success {
-                        hash,
+                        hash: outcome.stream_sha256,
                         elapsed_secs: total_elapsed,
                         ejected,
                     };
@@ -1071,8 +1155,26 @@ impl eframe::App for BootLiteApp {
         if is_running {
             ctx.request_repaint();
         } else {
-            if self.last_hotplug_poll.elapsed() >= Duration::from_millis(2500) {
-                self.refresh_drives(false);
+            if let Some(rx) = &self.poll_rx {
+                match rx.try_recv() {
+                    Ok((poll_virtual, drives, has_source)) => {
+                        self.poll_in_flight = false;
+                        self.poll_rx = None;
+                        if poll_virtual == self.allow_virtual {
+                            self.apply_drive_scan(drives, has_source, false);
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.poll_in_flight = false;
+                        self.poll_rx = None;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if !self.poll_in_flight
+                && self.last_hotplug_poll.elapsed() >= Duration::from_millis(2500)
+            {
+                self.poll_drives_async();
             }
             ctx.request_repaint_after(Duration::from_millis(1000));
 
@@ -1651,9 +1753,9 @@ impl eframe::App for BootLiteApp {
                                             && !is_compressed
                                             && required_bytes > d.size_bytes;
                                         let source_on_target = self
-                                            .image_path
-                                            .as_ref()
-                                            .map(|p| is_image_on_drive(p, d))
+                                            .drive_has_source
+                                            .get(idx)
+                                            .copied()
                                             .unwrap_or(false);
 
                                         let fill = if is_selected { BG_SELECTED } else { BG_APP };
@@ -1756,18 +1858,19 @@ impl eframe::App for BootLiteApp {
                 ui.add_space(5.0);
 
                 // STEP 3: FLASH OPTIONS & EXECUTION CARD
+                let selected_too_small = self
+                    .selected_drive_idx
+                    .and_then(|idx| self.drives.get(idx))
+                    .map(|d| has_img && !is_compressed && required_bytes > d.size_bytes)
+                    .unwrap_or(false);
+                let selected_has_source = self
+                    .selected_drive_idx
+                    .and_then(|idx| self.drive_has_source.get(idx).copied())
+                    .unwrap_or(false);
                 let selected_drive_valid = self
                     .selected_drive_idx
                     .and_then(|idx| self.drives.get(idx))
-                    .map(|d| {
-                        let fits = is_compressed || required_bytes <= d.size_bytes;
-                        let not_same = self
-                            .image_path
-                            .as_ref()
-                            .map(|p| !is_image_on_drive(p, d))
-                            .unwrap_or(true);
-                        fits && not_same
-                    })
+                    .map(|_| !selected_too_small && !selected_has_source)
                     .unwrap_or(false);
 
                 let can_flash = !is_running
@@ -1886,6 +1989,10 @@ impl eframe::App for BootLiteApp {
                                         "Flash & Verify Drive"
                                     } else if !has_img {
                                         "Select an OS Image & Target USB Drive to Flash"
+                                    } else if selected_has_source {
+                                        "Cannot Flash: Source Image Resides on Target Drive"
+                                    } else if selected_too_small {
+                                        "Selected Target Drive Is Too Small for Image"
                                     } else {
                                         "Connect & Select a Target USB Drive to Flash"
                                     };
@@ -2409,9 +2516,8 @@ impl eframe::App for BootLiteApp {
                             ui.label(
                                 RichText::new(
                                     "• BootLite creates an 'AutoPilot' folder on the USB drive containing Extract-AutoPilotHash.ps1 and Extract-AutoPilotHash.cmd.\n\
-                                     • During Windows installation (or when you run Extract-AutoPilotHash.cmd on any laptop), it queries WMI MDM_DevDetail_Ext01 offline and writes:\n\
-                                       1. \\AutoPilot\\AutoPilotHWID_<SerialNumber>_<Hostname>.csv\n\
-                                       2. \\AutoPilot\\AutoPilotHWID_Fleet.csv (appends multiple laptops into one Intune-ready CSV)",
+                                     • During Windows installation (or when you run Extract-AutoPilotHash.cmd on any laptop), it queries WMI MDM_DevDetail_Ext01 offline and writes a single Intune-ready CSV:\n\
+                                       \\AutoPilot\\AutoPilotHWID_<SerialNumber>.csv",
                                 )
                                 .size(11.0)
                                 .color(TEXT_SUB),
@@ -2445,7 +2551,7 @@ impl eframe::App for BootLiteApp {
                                 .rounding(6.0)
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
-                                    egui::ScrollArea::vertical()
+                                    egui::ScrollArea::both()
                                         .id_salt("unattend_xml_scroll")
                                         .max_height(185.0)
                                         .show(ui, |ui| {
@@ -2714,5 +2820,39 @@ impl eframe::App for BootLiteApp {
                     });
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_formatting_helpers() {
+        assert_eq!(format_bytes(512 * 1024 * 1024), "512.0 MB");
+        assert_eq!(format_bytes(2 * 1024 * 1024 * 1024), "2.00 GB");
+        assert_eq!(format_duration(65), "01:05");
+        assert_eq!(format_duration(3661), "01:01:01");
+        assert_eq!(truncate_middle("short.iso", 20), "short.iso");
+        assert_eq!(
+            truncate_middle("very_long_filename_ubuntu_24_04.iso", 16),
+            "very_l..._04.iso"
+        );
+    }
+
+    #[test]
+    fn test_build_window_icon_dimensions() {
+        let icon = build_window_icon();
+        assert_eq!(icon.width, 64);
+        assert_eq!(icon.height, 64);
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn test_escape_applescript_shell_arg() {
+        let escaped = escape_applescript_shell_arg("/Users/test/My \"ISO\" $1/win'11.iso");
+        assert!(escaped.contains("\\\""));
+        assert!(!escaped.ends_with('\\'));
     }
 }
