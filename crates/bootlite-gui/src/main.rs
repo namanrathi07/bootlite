@@ -456,62 +456,164 @@ fn build_window_icon() -> egui::IconData {
     }
 }
 
-fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
+#[cfg(target_os = "windows")]
+fn show_windows_fatal_dialog(title: &str, body: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut std::ffi::c_void,
+            lp_text: *const u16,
+            lp_caption: *const u16,
+            u_type: u32,
+        ) -> i32;
+    }
+    const MB_OK_ICONERROR: u32 = 0x00000010;
+    let w_title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let w_body: Vec<u16> = body.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = MessageBoxW(
+            std::ptr::null_mut(),
+            w_body.as_ptr(),
+            w_title.as_ptr(),
+            MB_OK_ICONERROR,
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_windows_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        prev(info);
+        show_windows_fatal_dialog(
+            "BootLite Startup Error",
+            &format!("BootLite encountered an unexpected error:\n\n{}", info),
+        );
+    }));
+}
+
+fn make_native_options(
+    renderer: eframe::Renderer,
+    hardware_acceleration: eframe::HardwareAcceleration,
+) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([880.0, 640.0])
             .with_min_inner_size([680.0, 500.0])
             .with_resizable(true)
             .with_drag_and_drop(true)
             .with_icon(std::sync::Arc::new(build_window_icon())),
+        renderer,
+        hardware_acceleration,
         ..Default::default()
-    };
+    }
+}
 
+fn configure_style(ctx: &egui::Context) {
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+    style.spacing.button_padding = Vec2::new(10.0, 5.0);
+    style.spacing.scroll.floating = false;
+    style.spacing.scroll.bar_width = 10.0;
+    style.spacing.scroll.handle_min_length = 28.0;
+    style.spacing.scroll.bar_inner_margin = 2.0;
+    style.spacing.scroll.bar_outer_margin = 2.0;
+    style.spacing.scroll.foreground_color = true;
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BG_APP;
+    visuals.window_fill = BG_CARD;
+    visuals.window_rounding = 12.0.into();
+    visuals.widgets.noninteractive.bg_fill = BG_CARD;
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
+    visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 41, 59);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85));
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
+    visuals.widgets.inactive.rounding = 7.0.into();
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(37, 99, 235);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(37, 99, 235);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, Color32::from_rgb(96, 165, 250));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+    visuals.widgets.hovered.expansion = 1.0;
+    visuals.widgets.hovered.rounding = 7.0.into();
+    visuals.widgets.active.bg_fill = ACCENT_PRIMARY;
+    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 78, 216);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+    visuals.widgets.active.rounding = 7.0.into();
+    visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    style.visuals = visuals;
+    ctx.set_style(style);
+}
+
+fn launch_with_backend(
+    renderer: eframe::Renderer,
+    hardware_acceleration: eframe::HardwareAcceleration,
+) -> eframe::Result<()> {
+    let options = make_native_options(renderer, hardware_acceleration);
     eframe::run_native(
         "BootLite",
         options,
         Box::new(|cc| {
-            let mut style = (*cc.egui_ctx.style()).clone();
-            style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-            style.spacing.button_padding = Vec2::new(10.0, 5.0);
-            style.spacing.scroll.floating = false;
-            style.spacing.scroll.bar_width = 10.0;
-            style.spacing.scroll.handle_min_length = 28.0;
-            style.spacing.scroll.bar_inner_margin = 2.0;
-            style.spacing.scroll.bar_outer_margin = 2.0;
-            style.spacing.scroll.foreground_color = true;
-
-            let mut visuals = egui::Visuals::dark();
-            visuals.panel_fill = BG_APP;
-            visuals.window_fill = BG_CARD;
-            visuals.window_rounding = 12.0.into();
-            visuals.widgets.noninteractive.bg_fill = BG_CARD;
-            visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-            visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
-            visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
-            visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 41, 59);
-            visuals.widgets.inactive.bg_stroke =
-                Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85));
-            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-            visuals.widgets.inactive.rounding = 7.0.into();
-            visuals.widgets.hovered.bg_fill = Color32::from_rgb(37, 99, 235);
-            visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(37, 99, 235);
-            visuals.widgets.hovered.bg_stroke =
-                Stroke::new(1.5_f32, Color32::from_rgb(96, 165, 250));
-            visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-            visuals.widgets.hovered.expansion = 1.0;
-            visuals.widgets.hovered.rounding = 7.0.into();
-            visuals.widgets.active.bg_fill = ACCENT_PRIMARY;
-            visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 78, 216);
-            visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-            visuals.widgets.active.rounding = 7.0.into();
-            visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
-            visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-            style.visuals = visuals;
-            cc.egui_ctx.set_style(style);
+            configure_style(&cc.egui_ctx);
             Ok(Box::new(BootLiteApp::new()))
         }),
     )
+}
+
+fn main() -> eframe::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        install_windows_panic_hook();
+        let backends = [
+            (
+                "DirectX12 / WGPU",
+                eframe::Renderer::Wgpu,
+                eframe::HardwareAcceleration::Preferred,
+            ),
+            (
+                "OpenGL (Hardware)",
+                eframe::Renderer::Glow,
+                eframe::HardwareAcceleration::Preferred,
+            ),
+            (
+                "OpenGL (Software)",
+                eframe::Renderer::Glow,
+                eframe::HardwareAcceleration::Off,
+            ),
+        ];
+        let mut errors = Vec::new();
+        for (name, renderer, hw) in backends {
+            match launch_with_backend(renderer, hw) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    errors.push(format!("{}: {}", name, err));
+                }
+            }
+        }
+        let msg = format!(
+            "Unable to initialize any graphics backend for BootLite:\n\n{}",
+            errors.join("\n")
+        );
+        show_windows_fatal_dialog("BootLite Failed to Start", &msg);
+        Err(eframe::Error::AppCreation(msg.into()))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        match launch_with_backend(
+            eframe::Renderer::Glow,
+            eframe::HardwareAcceleration::Preferred,
+        ) {
+            Ok(()) => Ok(()),
+            Err(_) => launch_with_backend(
+                eframe::Renderer::Glow,
+                eframe::HardwareAcceleration::Off,
+            ),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -575,7 +677,7 @@ impl BootLiteApp {
         let has_root = is_elevated();
         let logs = Arc::new(Mutex::new(Vec::new()));
 
-        push_log(&logs, "BootLite v0.6.8 initialized — Hardware Safety Locks ACTIVE");
+        push_log(&logs, "BootLite v0.6.9 initialized — Hardware Safety Locks ACTIVE");
         push_log(&logs, format!("I/O Backend: {}", os_io_mode_description()));
         if has_root {
             push_log(&logs, "Privilege Check: Running with Administrator / Root raw disk access");
@@ -1209,7 +1311,7 @@ impl eframe::App for BootLiteApp {
                             );
                             draw_pill(
                                 ui,
-                                "v0.6.8",
+                                "v0.6.9",
                                 Color32::from_rgb(30, 58, 138),
                                 ACCENT_GLOW,
                             );
@@ -2730,7 +2832,7 @@ impl eframe::App for BootLiteApp {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("BootLite Studio").size(16.0).strong().color(TEXT_MAIN));
-                                draw_pill(ui, "v0.6.8", Color32::from_rgb(30, 58, 138), ACCENT_GLOW);
+                                draw_pill(ui, "v0.6.9", Color32::from_rgb(30, 58, 138), ACCENT_GLOW);
                             });
                             ui.label(RichText::new("High-Performance Native Rust USB Flasher & Windows Deployment Studio").size(11.0).color(TEXT_SUB));
                         });
@@ -2761,7 +2863,7 @@ impl eframe::App for BootLiteApp {
                             open_external_url("https://github.com/namanrathi07/bootlite/issues/new/choose");
                         }
                         if small_slate_button(ui, "📋 Copy Info").clicked() {
-                            ctx.copy_text("BootLite v0.6.8 by Naman Rathi (https://github.com/namanrathi07/bootlite)".to_string());
+                            ctx.copy_text("BootLite v0.6.9 by Naman Rathi (https://github.com/namanrathi07/bootlite)".to_string());
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

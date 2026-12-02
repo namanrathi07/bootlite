@@ -2,6 +2,11 @@
 
 All notable changes to **BootLite** are documented in this file.
 
+## [v0.6.9] - Windows DirectX 12 (`wgpu`) & Multi-Backend Startup Fallback
+### Fixed
+- **Windows Startup & Graphics Compatibility:** Added DirectX 12 (`wgpu`) as the primary Windows renderer with automatic fallback to hardware OpenGL (`glow`) and software OpenGL (`glow` without hardware acceleration) so `BootLite-Windows-x86_64-Portable.exe` launches reliably on native GPUs, VMs, RDP, Windows Sandbox, and ARM64 Prism emulation.
+- **Visible Fatal Error & Panic Dialogs on Windows:** Added native Win32 `MessageBoxW` reporting for startup failures and panics instead of silently exiting under `windows_subsystem = "windows"`.
+
 ## [v0.6.8] - Production Reliability, Multi-Stream XZ, Mac/Windows/Linux Fixes & Full Test Suite
 ### Fixed
 - **macOS Raw Device Cache Flush (`ENOTTY` / `os error 25`):** Gracefully handle raw character devices (`/dev/rdiskN`) that return `ENOTTY` / `EINVAL` / `ENOTSUP` on `fsync()` / `F_NOCACHE` while keeping hardware error propagation intact.

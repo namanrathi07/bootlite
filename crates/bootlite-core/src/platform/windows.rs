@@ -115,7 +115,7 @@ fn get_system_disk_numbers() -> HashSet<u32> {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(&vol_path)
     {
-        if let Some(dnum) = get_volume_disk_number(f.as_raw_handle() as *mut std::ffi::c_void) {
+        if let Some(dnum) = get_volume_disk_number(f.as_raw_handle()) {
             sys.insert(dnum);
         }
     }
@@ -216,7 +216,7 @@ pub fn list_safe_usb_drives(allow_virtual: bool) -> Result<Vec<UsbDrive>> {
             continue;
         };
 
-        let handle = file.as_raw_handle() as *mut std::ffi::c_void;
+        let handle = file.as_raw_handle();
         let Some(size_bytes) = query_disk_size(handle) else {
             continue;
         };
@@ -281,7 +281,7 @@ pub fn is_path_on_drive(path: &Path, drive: &UsbDrive) -> bool {
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .open(&vol_path)
         {
-            if let Some(dnum) = get_volume_disk_number(f.as_raw_handle() as *mut std::ffi::c_void) {
+            if let Some(dnum) = get_volume_disk_number(f.as_raw_handle()) {
                 return dnum == target_num;
             }
         }
@@ -327,7 +327,7 @@ pub fn release_usb_drive_letters(target_disk: u32) {
         else {
             continue;
         };
-        let h = vol_file.as_raw_handle() as *mut std::ffi::c_void;
+        let h = vol_file.as_raw_handle();
         if get_volume_disk_number(h) == Some(target_disk) {
             drop(vol_file);
             let _ = Command::new("mountvol")
@@ -358,7 +358,7 @@ fn lock_and_dismount_disk_volumes(target_disk: u32) -> Vec<File> {
             continue;
         };
 
-        let h = vol_file.as_raw_handle() as *mut std::ffi::c_void;
+        let h = vol_file.as_raw_handle();
         if get_volume_disk_number(h) != Some(target_disk) {
             continue;
         }
@@ -432,7 +432,7 @@ pub fn unmount_drive(drive: &UsbDrive) -> Result<()> {
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .open(&drive.raw_device_path)
     {
-        let h = disk_file.as_raw_handle() as *mut std::ffi::c_void;
+        let h = disk_file.as_raw_handle();
         let mut returned: u32 = 0;
         unsafe {
             let _ = DeviceIoControl(
@@ -488,7 +488,7 @@ pub fn open_raw_device(drive: &UsbDrive) -> Result<File> {
             )
         })?;
 
-    let h = file.as_raw_handle() as *mut std::ffi::c_void;
+    let h = file.as_raw_handle();
     let mut returned: u32 = 0;
     unsafe {
         let _ = DeviceIoControl(
@@ -506,7 +506,7 @@ pub fn open_raw_device(drive: &UsbDrive) -> Result<File> {
 }
 
 pub fn prepare_for_verify(file: &mut File) -> Result<()> {
-    let h = file.as_raw_handle() as *mut std::ffi::c_void;
+    let h = file.as_raw_handle();
     let mut returned: u32 = 0;
     unsafe {
         let _ = DeviceIoControl(
@@ -526,7 +526,7 @@ pub fn prepare_for_verify(file: &mut File) -> Result<()> {
 
 pub fn finish_device(file: Option<File>) {
     if let Some(f) = file {
-        let h = f.as_raw_handle() as *mut std::ffi::c_void;
+        let h = f.as_raw_handle();
         let mut returned: u32 = 0;
         unsafe {
             let _ = DeviceIoControl(
