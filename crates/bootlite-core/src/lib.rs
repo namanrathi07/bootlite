@@ -221,6 +221,16 @@ pub fn is_valid_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub(crate) fn sha256_hex(hasher: Sha256) -> String {
+    let bytes: [u8; 32] = hasher.finalize().into();
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(out, "{:02x}", b);
+    }
+    out
+}
+
 pub fn normalize_sha256_input(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -302,7 +312,7 @@ where
         });
     }
 
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(sha256_hex(hasher))
 }
 
 fn open_decompressed_stream<R: Read + Send + 'static>(
@@ -314,7 +324,7 @@ fn open_decompressed_stream<R: Read + Send + 'static>(
         CompressionKind::Gzip => Ok(Box::new(MultiGzDecoder::new(reader))),
         CompressionKind::Bzip2 => Ok(Box::new(Bz2Decoder::new(reader))),
         CompressionKind::Zstd => {
-            let dec = ruzstd::StreamingDecoder::new(reader).map_err(|e| {
+            let dec = ruzstd::decoding::StreamingDecoder::new(reader).map_err(|e| {
                 anyhow::anyhow!("Failed to initialize Zstandard (.zst) decoder: {}", e)
             })?;
             Ok(Box::new(dec))
@@ -804,7 +814,7 @@ where
     let source_file_sha256 = if let Some(rh) = raw_hasher {
         // Drop reader first so any background decompression thread finishes reading counting_file
         drop(reader);
-        rh.lock().ok().map(|h| format!("{:x}", h.clone().finalize()))
+        rh.lock().ok().map(|h| sha256_hex(h.clone()))
     } else {
         Some(stream_sha256.clone())
     };
@@ -946,7 +956,7 @@ where
 
     flush_fn(device)?;
 
-    let expected_full_hash = format!("{:x}", full_source_hasher.finalize());
+    let expected_full_hash = sha256_hex(full_source_hasher);
 
     match verify_mode {
         VerifyMode::None => {}
@@ -984,7 +994,7 @@ where
             }
         }
         VerifyMode::Full => {
-            let expected_tail_hash = format!("{:x}", tail_source_hasher.finalize());
+            let expected_tail_hash = sha256_hex(tail_source_hasher);
             let verify_start = Instant::now();
             let mut tail_verify_hasher = Sha256::new();
             let mut verified_bytes: u64 = if deferred_first_chunk.is_some() {
@@ -1031,7 +1041,7 @@ where
                 });
             }
 
-            let actual_tail_hash = format!("{:x}", tail_verify_hasher.finalize());
+            let actual_tail_hash = sha256_hex(tail_verify_hasher);
             if actual_tail_hash != expected_tail_hash {
                 anyhow::bail!(
                     "SHA-256 verification mismatch on data sectors! Expected: {}, Actual: {}",
@@ -1168,7 +1178,7 @@ mod tests {
         payload[510] = 0x55;
         payload[511] = 0xAA;
 
-        let expected_hash = format!("{:x}", Sha256::digest(&payload));
+        let expected_hash = sha256_hex(Sha256::new_with_prefix(&payload));
         let drive_size = 16 * 1024 * 1024u64;
 
         for mode in [VerifyMode::Full, VerifyMode::Fast, VerifyMode::None] {
@@ -1218,7 +1228,7 @@ mod tests {
             payload[0] = 0xEB;
             payload[510] = 0x55;
             payload[511] = 0xAA;
-            let expected_hash = format!("{:x}", Sha256::digest(&payload));
+            let expected_hash = sha256_hex(Sha256::new_with_prefix(&payload));
 
             let dev_path = temp_path(&format!("small_dev_{}.bin", size));
             let mut dev = OpenOptions::new()
@@ -1387,7 +1397,7 @@ mod tests {
         let p = temp_path("sha256_check.bin");
         let data = b"bootlite sha256 verification payload";
         std::fs::write(&p, data).unwrap();
-        let expected = format!("{:x}", Sha256::digest(data));
+        let expected = sha256_hex(Sha256::new_with_prefix(data));
         let got = compute_image_sha256(&p, None, |_| {}).unwrap();
         let _ = std::fs::remove_file(&p);
         assert_eq!(got, expected);

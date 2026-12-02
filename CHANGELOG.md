@@ -2,6 +2,11 @@
 
 All notable changes to **BootLite** are documented in this file.
 
+## [v0.7.0] - Major Dependency Upgrades (`eframe 0.38`, `wgpu 30`, `rfd 0.18`, `sha2 0.11`, `ruzstd 0.9`, `indicatif 0.18`) & CI Cleanup
+### Changed
+- **Upgraded Core & GUI Dependencies:** Upgraded `eframe`/`egui` (`0.29` -> `0.38` with `wgpu 30` DX12/Metal/Vulkan default and `glow 0.17` fallback), `rfd` (`0.15` -> `0.18`), `indicatif` (`0.17` -> `0.18`), `ruzstd` (`0.7` -> `0.9`), `sha2` (`0.10` -> `0.11`), and updated all transitive crates (`Cargo.lock`).
+- **GitHub Actions CI/Release Cleanup:** Removed deprecated Node 20 `softprops/action-gh-release@v2` from `build.yml`, added `cargo test --workspace` to `build.yml`, and switched `release.yml` macOS runner to `macos-latest` (Apple Silicon).
+
 ## [v0.6.9] - Windows DirectX 12 (`wgpu`) & Multi-Backend Startup Fallback
 ### Fixed
 - **Windows Startup & Graphics Compatibility:** Added DirectX 12 (`wgpu`) as the primary Windows renderer with automatic fallback to hardware OpenGL (`glow`) and software OpenGL (`glow` without hardware acceleration) so `BootLite-Windows-x86_64-Portable.exe` launches reliably on native GPUs, VMs, RDP, Windows Sandbox, and ARM64 Prism emulation.

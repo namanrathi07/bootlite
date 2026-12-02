@@ -526,7 +526,7 @@ where
         }
     }
 
-    Ok(format!("{:x}", stream_hasher.finalize()))
+    Ok(crate::sha256_hex(stream_hasher))
 }
 
 #[cfg(target_os = "macos")]

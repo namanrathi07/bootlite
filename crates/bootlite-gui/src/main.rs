@@ -314,7 +314,7 @@ fn draw_brand_logo(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(38.0, 38.0), Sense::hover());
     let p = ui.painter();
     p.rect_filled(rect, 10.0, Color32::from_rgb(29, 78, 216));
-    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, ACCENT_GLOW));
+    p.rect_stroke(rect, 10.0, Stroke::new(1.0_f32, ACCENT_GLOW), egui::StrokeKind::Inside);
 
     let c = rect.center();
     let bolt = vec![
@@ -357,9 +357,9 @@ fn draw_usb_icon(ui: &mut egui::Ui, active: bool) {
     p.rect_filled(rect, 10.0, tint);
     let c = rect.center();
     let head = Rect::from_center_size(Pos2::new(c.x, c.y - 8.0), Vec2::new(10.0, 6.0));
-    p.rect_stroke(head, 1.0, Stroke::new(1.6_f32, fg));
+    p.rect_stroke(head, 1.0, Stroke::new(1.6_f32, fg), egui::StrokeKind::Inside);
     let body = Rect::from_center_size(Pos2::new(c.x, c.y + 3.0), Vec2::new(14.0, 16.0));
-    p.rect_stroke(body, 3.0, Stroke::new(1.8_f32, fg));
+    p.rect_stroke(body, 3.0, Stroke::new(1.8_f32, fg), egui::StrokeKind::Inside);
     p.circle_filled(
         Pos2::new(c.x, c.y + 6.0),
         2.0,
@@ -395,8 +395,8 @@ fn draw_toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 fn draw_pill(ui: &mut egui::Ui, text: &str, bg: Color32, fg: Color32) {
     egui::Frame::default()
         .fill(bg)
-        .rounding(5.0)
-        .inner_margin(egui::Margin::symmetric(7.0, 3.0))
+        .corner_radius(5.0)
+        .inner_margin(egui::Margin::symmetric(7, 3))
         .show(ui, |ui| {
             ui.label(RichText::new(text).size(10.5).strong().color(fg));
         });
@@ -406,7 +406,7 @@ fn small_slate_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let btn = egui::Button::new(RichText::new(text).size(11.0).color(TEXT_MAIN))
         .fill(Color32::from_rgb(30, 41, 59))
         .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-        .rounding(6.0);
+        .corner_radius(6.0);
     let resp = ui.add(btn);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -492,10 +492,7 @@ fn install_windows_panic_hook() {
     }));
 }
 
-fn make_native_options(
-    renderer: eframe::Renderer,
-    hardware_acceleration: eframe::HardwareAcceleration,
-) -> eframe::NativeOptions {
+fn make_native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([880.0, 640.0])
@@ -504,13 +501,13 @@ fn make_native_options(
             .with_drag_and_drop(true)
             .with_icon(std::sync::Arc::new(build_window_icon())),
         renderer,
-        hardware_acceleration,
         ..Default::default()
     }
 }
 
 fn configure_style(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
+    ctx.set_theme(egui::Theme::Dark);
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(10.0, 5.0);
     style.spacing.scroll.floating = false;
@@ -523,36 +520,33 @@ fn configure_style(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_APP;
     visuals.window_fill = BG_CARD;
-    visuals.window_rounding = 12.0.into();
+    visuals.window_corner_radius = 12.0.into();
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-    visuals.widgets.noninteractive.rounding = egui::Rounding::same(8.0);
+    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(8);
     visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 41, 59);
     visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(30, 41, 59);
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(51, 65, 85));
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_MAIN);
-    visuals.widgets.inactive.rounding = 7.0.into();
+    visuals.widgets.inactive.corner_radius = 7.0.into();
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(37, 99, 235);
     visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(37, 99, 235);
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.5_f32, Color32::from_rgb(96, 165, 250));
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
     visuals.widgets.hovered.expansion = 1.0;
-    visuals.widgets.hovered.rounding = 7.0.into();
+    visuals.widgets.hovered.corner_radius = 7.0.into();
     visuals.widgets.active.bg_fill = ACCENT_PRIMARY;
     visuals.widgets.active.weak_bg_fill = Color32::from_rgb(29, 78, 216);
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-    visuals.widgets.active.rounding = 7.0.into();
+    visuals.widgets.active.corner_radius = 7.0.into();
     visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     style.visuals = visuals;
-    ctx.set_style(style);
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
 
-fn launch_with_backend(
-    renderer: eframe::Renderer,
-    hardware_acceleration: eframe::HardwareAcceleration,
-) -> eframe::Result<()> {
-    let options = make_native_options(renderer, hardware_acceleration);
+fn launch_with_backend(renderer: eframe::Renderer) -> eframe::Result<()> {
+    let options = make_native_options(renderer);
     eframe::run_native(
         "BootLite",
         options,
@@ -568,25 +562,12 @@ fn main() -> eframe::Result<()> {
     {
         install_windows_panic_hook();
         let backends = [
-            (
-                "DirectX12 / WGPU",
-                eframe::Renderer::Wgpu,
-                eframe::HardwareAcceleration::Preferred,
-            ),
-            (
-                "OpenGL (Hardware)",
-                eframe::Renderer::Glow,
-                eframe::HardwareAcceleration::Preferred,
-            ),
-            (
-                "OpenGL (Software)",
-                eframe::Renderer::Glow,
-                eframe::HardwareAcceleration::Off,
-            ),
+            ("DirectX12 / WGPU", eframe::Renderer::Wgpu),
+            ("OpenGL (Glow)", eframe::Renderer::Glow),
         ];
         let mut errors = Vec::new();
-        for (name, renderer, hw) in backends {
-            match launch_with_backend(renderer, hw) {
+        for (name, renderer) in backends {
+            match launch_with_backend(renderer) {
                 Ok(()) => return Ok(()),
                 Err(err) => {
                     errors.push(format!("{}: {}", name, err));
@@ -603,15 +584,9 @@ fn main() -> eframe::Result<()> {
 
     #[cfg(not(target_os = "windows"))]
     {
-        match launch_with_backend(
-            eframe::Renderer::Glow,
-            eframe::HardwareAcceleration::Preferred,
-        ) {
+        match launch_with_backend(eframe::Renderer::Glow) {
             Ok(()) => Ok(()),
-            Err(_) => launch_with_backend(
-                eframe::Renderer::Glow,
-                eframe::HardwareAcceleration::Off,
-            ),
+            Err(_) => launch_with_backend(eframe::Renderer::Wgpu),
         }
     }
 }
@@ -677,7 +652,7 @@ impl BootLiteApp {
         let has_root = is_elevated();
         let logs = Arc::new(Mutex::new(Vec::new()));
 
-        push_log(&logs, "BootLite v0.6.9 initialized — Hardware Safety Locks ACTIVE");
+        push_log(&logs, "BootLite v0.7.0 initialized — Hardware Safety Locks ACTIVE");
         push_log(&logs, format!("I/O Backend: {}", os_io_mode_description()));
         if has_root {
             push_log(&logs, "Privilege Check: Running with Administrator / Root raw disk access");
@@ -1244,7 +1219,8 @@ impl BootLiteApp {
 }
 
 impl eframe::App for BootLiteApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         let current_status = self.status.lock().unwrap().clone();
         let is_running = matches!(current_status, JobStatus::Running { .. });
         let is_hovering_file = !is_running && ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -1282,9 +1258,7 @@ impl eframe::App for BootLiteApp {
 
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if let Some(file) = dropped.first() {
-                if let Some(path) = &file.path {
-                    self.set_image(path.clone());
-                }
+                self.set_image(file.path().to_path_buf());
             }
         }
 
@@ -1296,7 +1270,7 @@ impl eframe::App for BootLiteApp {
 
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(BG_APP).inner_margin(16.0))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 // HEADER
                 ui.horizontal(|ui| {
                     draw_brand_logo(ui);
@@ -1311,7 +1285,7 @@ impl eframe::App for BootLiteApp {
                             );
                             draw_pill(
                                 ui,
-                                "v0.6.9",
+                                "v0.7.0",
                                 Color32::from_rgb(30, 58, 138),
                                 ACCENT_GLOW,
                             );
@@ -1334,7 +1308,7 @@ impl eframe::App for BootLiteApp {
                         )
                         .fill(Color32::from_rgb(30, 41, 59))
                         .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-                        .rounding(6.0);
+                        .corner_radius(6.0);
 
                         if ui.add(about_btn).clicked() {
                             self.show_about_modal = true;
@@ -1357,7 +1331,7 @@ impl eframe::App for BootLiteApp {
                             )
                             .fill(Color32::from_rgb(69, 26, 3))
                             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(146, 64, 14)))
-                            .rounding(7.0);
+                            .corner_radius(7.0);
 
                             let resp = ui.add(btn);
                             if resp.hovered() {
@@ -1382,8 +1356,8 @@ impl eframe::App for BootLiteApp {
                 egui::Frame::default()
                     .fill(Color32::from_rgb(15, 21, 36))
                     .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-                    .rounding(8.0)
-                    .inner_margin(egui::Margin::symmetric(14.0, 5.0))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(14, 5))
                     .show(ui, |ui| {
                         ui.columns(3, |cols| {
                             cols[0].horizontal(|ui| {
@@ -1465,7 +1439,7 @@ impl eframe::App for BootLiteApp {
                 egui::Frame::default()
                     .fill(card1_fill)
                     .stroke(Stroke::new(1.4_f32, card1_border))
-                    .rounding(11.0)
+                    .corner_radius(11.0)
                     .inner_margin(10.0)
                     .show(ui, |ui| {
                         // Row 1: Icon + Filename/Path (Left) and Browse/Change Button (Right)
@@ -1565,7 +1539,7 @@ impl eframe::App for BootLiteApp {
                                             .color(Color32::WHITE),
                                     )
                                     .fill(btn_fill)
-                                    .rounding(8.0)
+                                    .corner_radius(8.0)
                                     .min_size(Vec2::new(110.0, 34.0));
 
                                     let resp = ui.add(btn);
@@ -1646,8 +1620,8 @@ impl eframe::App for BootLiteApp {
                                 egui::Frame::default()
                                     .fill(Color32::from_rgb(15, 23, 42))
                                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(37, 99, 235)))
-                                    .rounding(7.0)
-                                    .inner_margin(egui::Margin::symmetric(9.0, 6.0))
+                                    .corner_radius(7.0)
+                                    .inner_margin(egui::Margin::symmetric(9, 6))
                                     .show(ui, |ui| {
                                         ui.horizontal_wrapped(|ui| {
                                             ui.add_enabled_ui(!is_running, |ui| {
@@ -1686,7 +1660,7 @@ impl eframe::App for BootLiteApp {
                                                                 .color(Color32::WHITE),
                                                         )
                                                         .fill(ACCENT_PRIMARY)
-                                                        .rounding(6.0);
+                                                        .corner_radius(6.0);
 
                                                         let resp = ui.add(ubtn);
                                                         if resp.hovered() {
@@ -1735,7 +1709,7 @@ impl eframe::App for BootLiteApp {
                                                         } else {
                                                             Color32::from_rgb(30, 41, 59)
                                                         })
-                                                        .rounding(5.0);
+                                                        .corner_radius(5.0);
                                                         if ui.add(b).clicked() {
                                                             self.unattend_config.edition = ed;
                                                         }
@@ -1765,7 +1739,7 @@ impl eframe::App for BootLiteApp {
                 egui::Frame::default()
                     .fill(BG_CARD)
                     .stroke(Stroke::new(1.2_f32, BORDER_DIM))
-                    .rounding(11.0)
+                    .corner_radius(11.0)
                     .inner_margin(10.0)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1790,7 +1764,7 @@ impl eframe::App for BootLiteApp {
                                         )
                                         .fill(Color32::from_rgb(23, 37, 84))
                                         .stroke(Stroke::new(1.0_f32, ACCENT_PRIMARY))
-                                        .rounding(6.0);
+                                        .corner_radius(6.0);
 
                                         if ui.add(reset_btn).clicked() {
                                             if !self.has_root {
@@ -1825,7 +1799,7 @@ impl eframe::App for BootLiteApp {
                             egui::Frame::default()
                                 .fill(BG_APP)
                                 .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-                                .rounding(9.0)
+                                .corner_radius(9.0)
                                 .inner_margin(9.0)
                                 .show(ui, |ui| {
                                     ui.vertical_centered(|ui| {
@@ -1872,7 +1846,7 @@ impl eframe::App for BootLiteApp {
                                         let resp = egui::Frame::default()
                                             .fill(fill)
                                             .stroke(Stroke::new(1.5_f32, border))
-                                            .rounding(9.0)
+                                            .corner_radius(9.0)
                                             .inner_margin(8.0)
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
@@ -1985,7 +1959,7 @@ impl eframe::App for BootLiteApp {
                         egui::Frame::default()
                             .fill(BG_CARD)
                             .stroke(Stroke::new(1.2_f32, BORDER_DIM))
-                            .rounding(11.0)
+                            .corner_radius(11.0)
                             .inner_margin(10.0)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -2016,7 +1990,7 @@ impl eframe::App for BootLiteApp {
                                         } else {
                                             Color32::from_rgb(30, 41, 59)
                                         })
-                                        .rounding(5.0);
+                                        .corner_radius(5.0);
                                         let resp = ui.add(btn);
                                         if resp.hovered() {
                                             ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -2057,7 +2031,7 @@ impl eframe::App for BootLiteApp {
                                         } else {
                                             Color32::from_rgb(30, 41, 59)
                                         })
-                                        .rounding(5.0);
+                                        .corner_radius(5.0);
                                         let resp = ui.add(btn);
                                         if resp.hovered() {
                                             ctx.set_cursor_icon(CursorIcon::PointingHand);
@@ -2113,7 +2087,7 @@ impl eframe::App for BootLiteApp {
                                         1.0_f32,
                                         if can_flash { ACCENT_GLOW } else { BORDER_DIM },
                                     ))
-                                    .rounding(8.0)
+                                    .corner_radius(8.0)
                                     .min_size(Vec2::new(ui.available_width(), 36.0));
 
                                     let resp = ui.add(btn);
@@ -2147,7 +2121,7 @@ impl eframe::App for BootLiteApp {
                         egui::Frame::default()
                             .fill(BG_CARD)
                             .stroke(Stroke::new(1.2_f32, ACCENT_PRIMARY))
-                            .rounding(10.0)
+                            .corner_radius(10.0)
                             .inner_margin(11.0)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -2166,7 +2140,7 @@ impl eframe::App for BootLiteApp {
                                                             .color(Color32::WHITE),
                                                     )
                                                     .fill(ACCENT_DANGER)
-                                                    .rounding(6.0),
+                                                    .corner_radius(6.0),
                                                 )
                                                 .clicked()
                                             {
@@ -2224,7 +2198,7 @@ impl eframe::App for BootLiteApp {
                         egui::Frame::default()
                             .fill(Color32::from_rgb(6, 46, 34))
                             .stroke(Stroke::new(1.2_f32, ACCENT_SUCCESS))
-                            .rounding(10.0)
+                            .corner_radius(10.0)
                             .inner_margin(11.0)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -2272,7 +2246,7 @@ impl eframe::App for BootLiteApp {
                         egui::Frame::default()
                             .fill(Color32::from_rgb(6, 46, 34))
                             .stroke(Stroke::new(1.2_f32, ACCENT_SUCCESS))
-                            .rounding(10.0)
+                            .corner_radius(10.0)
                             .inner_margin(11.0)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -2307,7 +2281,7 @@ impl eframe::App for BootLiteApp {
                         egui::Frame::default()
                             .fill(Color32::from_rgb(55, 12, 12))
                             .stroke(Stroke::new(1.2_f32, ACCENT_DANGER))
-                            .rounding(10.0)
+                            .corner_radius(10.0)
                             .inner_margin(11.0)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -2369,7 +2343,7 @@ impl eframe::App for BootLiteApp {
                     egui::Frame::default()
                         .fill(BG_TERMINAL)
                         .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-                        .rounding(8.0)
+                        .corner_radius(8.0)
                         .inner_margin(10.0)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -2417,14 +2391,14 @@ impl eframe::App for BootLiteApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     ui.set_min_width(560.0);
                     ui.set_max_width(560.0);
 
                     egui::Frame::default()
                         .fill(Color32::from_rgb(15, 21, 36))
                         .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-                        .rounding(8.0)
+                        .corner_radius(8.0)
                         .inner_margin(10.0)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -2485,7 +2459,7 @@ impl eframe::App for BootLiteApp {
                             } else {
                                 Color32::from_rgb(30, 41, 59)
                             })
-                            .rounding(6.0);
+                            .corner_radius(6.0);
                             if ui.add(btn).clicked() {
                                 self.unattend_tab = tab;
                             }
@@ -2630,7 +2604,7 @@ impl eframe::App for BootLiteApp {
                             egui::Frame::default()
                                 .fill(BG_TERMINAL)
                                 .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-                                .rounding(6.0)
+                                .corner_radius(6.0)
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
                                     egui::ScrollArea::vertical()
@@ -2650,7 +2624,7 @@ impl eframe::App for BootLiteApp {
                             egui::Frame::default()
                                 .fill(BG_TERMINAL)
                                 .stroke(Stroke::new(1.0_f32, BORDER_DIM))
-                                .rounding(6.0)
+                                .corner_radius(6.0)
                                 .inner_margin(8.0)
                                 .show(ui, |ui| {
                                     egui::ScrollArea::both()
@@ -2689,7 +2663,7 @@ impl eframe::App for BootLiteApp {
                                 .color(Color32::WHITE),
                         )
                         .fill(ACCENT_PRIMARY)
-                        .rounding(7.0);
+                        .corner_radius(7.0);
                         if ui.add(save_btn).clicked() {
                             self.show_unattend_modal = false;
                         }
@@ -2708,7 +2682,7 @@ impl eframe::App for BootLiteApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     ui.set_min_width(360.0);
                     if let Some(idx) = self.selected_drive_idx {
                         if let Some(d) = self.drives.get(idx) {
@@ -2750,7 +2724,7 @@ impl eframe::App for BootLiteApp {
                                 .color(Color32::WHITE),
                         )
                         .fill(ACCENT_DANGER)
-                        .rounding(7.0);
+                        .corner_radius(7.0);
 
                         if ui.add(yes_btn).clicked() {
                             self.show_confirm_modal = false;
@@ -2769,7 +2743,7 @@ impl eframe::App for BootLiteApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     ui.set_min_width(360.0);
                     if let Some(idx) = self.selected_drive_idx {
                         if let Some(d) = self.drives.get(idx) {
@@ -2802,7 +2776,7 @@ impl eframe::App for BootLiteApp {
                                 .color(Color32::WHITE),
                         )
                         .fill(ACCENT_PRIMARY)
-                        .rounding(7.0);
+                        .corner_radius(7.0);
 
                         if ui.add(fmt_btn).clicked() {
                             self.show_reset_modal = false;
@@ -2822,7 +2796,7 @@ impl eframe::App for BootLiteApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     ui.set_min_width(520.0);
                     ui.set_max_width(520.0);
 
@@ -2832,7 +2806,7 @@ impl eframe::App for BootLiteApp {
                         ui.vertical(|ui| {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("BootLite Studio").size(16.0).strong().color(TEXT_MAIN));
-                                draw_pill(ui, "v0.6.9", Color32::from_rgb(30, 58, 138), ACCENT_GLOW);
+                                draw_pill(ui, "v0.7.0", Color32::from_rgb(30, 58, 138), ACCENT_GLOW);
                             });
                             ui.label(RichText::new("High-Performance Native Rust USB Flasher & Windows Deployment Studio").size(11.0).color(TEXT_SUB));
                         });
@@ -2863,13 +2837,13 @@ impl eframe::App for BootLiteApp {
                             open_external_url("https://github.com/namanrathi07/bootlite/issues/new/choose");
                         }
                         if small_slate_button(ui, "📋 Copy Info").clicked() {
-                            ctx.copy_text("BootLite v0.6.9 by Naman Rathi (https://github.com/namanrathi07/bootlite)".to_string());
+                            ctx.copy_text("BootLite v0.7.0 by Naman Rathi (https://github.com/namanrathi07/bootlite)".to_string());
                         }
 
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let close_btn = egui::Button::new(RichText::new("Close").strong().color(Color32::WHITE))
                                 .fill(ACCENT_PRIMARY)
-                                .rounding(6.0);
+                                .corner_radius(6.0);
                             if ui.add(close_btn).clicked() {
                                 self.show_about_modal = false;
                             }
@@ -2884,7 +2858,7 @@ impl eframe::App for BootLiteApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     ui.set_min_width(350.0);
                     ui.label(
                         RichText::new("BootLite is currently writing or verifying a USB drive.")
@@ -2908,7 +2882,7 @@ impl eframe::App for BootLiteApp {
                                 .color(Color32::WHITE),
                         )
                         .fill(ACCENT_DANGER)
-                        .rounding(7.0);
+                        .corner_radius(7.0);
 
                         if ui.add(abort_btn).clicked() {
                             self.cancel_flag.store(true, Ordering::Relaxed);

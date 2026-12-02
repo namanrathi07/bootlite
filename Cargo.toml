@@ -9,14 +9,14 @@ members = [
 [workspace.dependencies]
 anyhow = "1.0"
 bzip2-rs = "0.1"
-clap = { version = "4.5", features = ["derive"] }
-eframe = "0.29"
-flate2 = "1.0"
-indicatif = "0.17"
+clap = { version = "4.6", features = ["derive"] }
+eframe = { version = "0.38", features = ["glow"] }
+flate2 = "1.1"
+indicatif = "0.18"
 libc = "0.2"
 lzma-rs = "0.3"
-rfd = "0.15"
-ruzstd = "0.7"
+rfd = "0.18"
+ruzstd = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sha2 = "0.10"
+sha2 = "0.11"
